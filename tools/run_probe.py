@@ -16,6 +16,10 @@ SUMMARY = {
     'failures': 'Failures',
     'cache_observations': 'Cache-retention observations (NOT a leak count)',
 }
+LEAK_WARNING = re.compile(
+    r'^WARNING:[ \t]+(?:\d+[ \t]+)?ObjectDB instances?[ \t]+(?:(?:was|were)[ \t]+)?leaked at exit\b',
+    re.M,
+)
 
 
 def analyze(log, exit_code, expected, timed_out=False):
@@ -23,7 +27,7 @@ def analyze(log, exit_code, expected, timed_out=False):
     for key, label in SUMMARY.items():
         matches = re.findall(r'^' + re.escape(label) + r':\s*(\d+)\s*$', log, re.M)
         counts[key] = int(matches[0]) if len(matches) == 1 else None
-    leak_warning = 'ObjectDB instances leaked at exit' in log
+    leak_warning = bool(LEAK_WARNING.search(log))
     errors = bool(re.search(r'^\s*(?:SCRIPT ERROR|ERROR):', log, re.M))
     complete = (not timed_out and exit_code == 0 and not errors
                 and counts['completed'] == expected and counts['failures'] == 0
@@ -49,6 +53,9 @@ def execute(command, profile, timeout):
         return result.stdout.decode('utf-8', 'replace'), result.returncode, False, time.monotonic() - start
     except subprocess.TimeoutExpired as exc:
         return (exc.stdout or b'').decode('utf-8', 'replace'), None, True, time.monotonic() - start
+    except OSError as exc:
+        message = f'ERROR: Could not start Godot: {exc.strerror or type(exc).__name__}\n'
+        return message, None, False, time.monotonic() - start
 
 
 def bounded(minimum, maximum):
