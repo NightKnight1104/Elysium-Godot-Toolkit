@@ -6,7 +6,7 @@ An early-stage collection of independent tools and diagnostic examples for Godot
 
 The `repro/` project exercises correctly paired threaded texture requests and records cache retention after the caller releases its references. All test textures are synthetic and included. It is intended to help investigate a suspected LoadToken lifetime race in Godot 4.6.3, not to assert that every retained resource is a leak.
 
-See [the investigation notes](docs/resource-loader-investigation.md) for the hypothesis, previous observations and limitations. The standalone probe is a newly written, **not yet runtime-validated** first version. No production workaround is shipped yet.
+The standalone probe completed Linux headless experiments on Godot 4.6.3 and 4.7.2. See the [test status](docs/TEST_STATUS.md) for the exact builds and observed outcomes, and the [investigation notes](docs/resource-loader-investigation.md) for the hypothesis and limits. The toolkit currently ships the probe and runner.
 
 ## Run
 
@@ -28,9 +28,9 @@ python3 tools/run_probe.py --godot godot --cycles 60 --batch-size 12 --repeats 3
 python3 -m unittest discover -s tests -v
 ```
 
-The runner imports an isolated temporary copy, starts fresh Godot processes with separate XDG profiles on Unix, and saves raw logs, exit codes, elapsed time and a JSON summary. Use a new output directory for each experiment. An incomplete run, engine error, timeout or mismatched request count is marked inconclusive and returns a nonzero runner exit code. A completed run that observes a leak warning is explicitly classified as such; success of the experiment is not proof of leak-free engine behavior.
+The runner imports an isolated temporary copy, starts fresh Godot processes with separate XDG profile directories, and saves raw logs, exit codes, elapsed time and a JSON summary. Profile isolation was verified on Linux. Use a new output directory for each experiment. An interrupted or incomplete experiment returns a nonzero runner exit code. A completed experiment can record a leak warning and still return exit code zero.
 
-[Diagnostic CI](../../actions) runs Python tests and bounded Godot smoke experiments on 4.6.3 and 4.7.2. The first workflow runs must be inspected before claiming engine compatibility. See [test status](docs/TEST_STATUS.md) and [contribution guidance](CONTRIBUTING.md).
+[Diagnostic CI](../../actions) runs Python tests and bounded Godot smoke experiments on 4.6.3 and 4.7.2. See [test status](docs/TEST_STATUS.md) for verified workflow results and [contribution guidance](CONTRIBUTING.md) for reporting results.
 
 ## Roadmap
 
@@ -38,6 +38,6 @@ See [ROADMAP.md](ROADMAP.md) for milestones and release gates.
 
 ## Status and scope
 
-Initial development; no external adoption or downstream dependencies are claimed. This repository is separate from the private game that motivated the investigation. It contains no game source, game assets or private development history. Contributions and reproducible test results are welcome. This initial draft is AI-assisted and awaits maintainer runtime validation; respect each upstream project's contribution rules.
+Initial development. Contributions and reproducible test results are welcome. The probe and runner are AI-assisted. Follow each upstream project's contribution rules.
 
 MIT license; see [LICENSE](LICENSE).

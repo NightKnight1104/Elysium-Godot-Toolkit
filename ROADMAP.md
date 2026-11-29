@@ -6,9 +6,9 @@
 - [x] ResourceLoader investigation notes, limitations and manual run instructions.
 - [x] Repeatable diagnostic runner, summary format and Python unit tests.
 - [x] CI configuration for 4.6.3 and 4.7.2.
-- [ ] Inspect actual CI results and independently verify the standalone reproduction.
-- [ ] Review current upstream fixes and duplicate reports.
-- [ ] Confirm documentation, reproducibility, licensing and release gate; tag only after maintainer approval.
+- [x] Inspect the CI job results and independently verify the standalone probe.
+- [x] Review current upstream source and related reports.
+- [ ] Complete the [release check](docs/TEST_STATUS.md#v010-release-check) on the final candidate and obtain maintainer approval.
 
 ## Later milestones
 
