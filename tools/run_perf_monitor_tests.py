@@ -214,8 +214,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.xvfb and not shutil.which("xvfb-run"):
         parser.error("--xvfb requested, but xvfb-run was not found on PATH")
 
+    output_dir = args.output.resolve()
     try:
-        args.output.mkdir(parents=True, exist_ok=False)
+        output_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         parser.error("output directory already exists; specify a fresh directory")
 
@@ -235,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         work_root = Path(tmp)
         for label, godot_bin in resolved_bins:
             safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)
-            engine_out = args.output / safe_label
+            engine_out = output_dir / safe_label
             engine_out.mkdir(parents=True, exist_ok=True)
 
             proj_copy = work_root / safe_label / "perf_monitor"
@@ -388,11 +389,13 @@ def main(argv: list[str] | None = None) -> int:
                     if xd_res["status"] != "passed":
                         overall_ok = False
 
+            for run_info in engine_entry["runs"]:
+                print(
+                    f"{label} [{run_info['mode']}]: {run_info['status']} ({run_info['seconds']}s)"
+                )
             summary["engines"].append(engine_entry)
 
-    (args.output / "summary.json").write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
-    )
+    (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return 0 if overall_ok else 1
 
 

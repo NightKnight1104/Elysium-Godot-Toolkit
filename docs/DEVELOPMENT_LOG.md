@@ -39,6 +39,8 @@ Chronological engineering log for `NightKnight1104/Elysium-Godot-Toolkit`. Every
    - *Symptom 2:* First Godot `4.6.3` / `4.7.2` run failed to parse `const CSV_COLUMNS: PackedStringArray = PackedStringArray([...])` in `perf_exporter.gd` (*"Assigned value for constant 'CSV_COLUMNS' isn't a constant expression"*). *Fix:* Replaced the `PackedStringArray(...)` constructor call with a constant array literal `[...]`.
 3. **Python `pytest` collection & `PATH` precedence:**
    - *Symptom:* Bare `pytest` resolved to preinstalled `/opt/pipx/bin/pytest` without `.` on `sys.path`. *Fix:* Added `pyproject.toml` (`pythonpath = ["."]`, `ruff`, and `mypy` settings) and standardized on `elysium-python -m pytest -v`.
+4. **Relative `--output` path resolution in `tools/run_perf_monitor_tests.py` (caught by GitHub Actions run `46306258174`):**
+   - *Symptom:* Passing `--output evidence/perf-monitor` (relative path) forwarded relative `--export-json` / `--export-csv` paths to Godot, which resolves relative paths against `--path <temp_project_dir>` rather than the caller's working directory. *Fix:* Resolved `output_dir = args.output.resolve()` up front and added a dedicated `test_relative_output_path_resolves_cleanly` regression test.
 
 ### 4. Executed Verification Matrix
 

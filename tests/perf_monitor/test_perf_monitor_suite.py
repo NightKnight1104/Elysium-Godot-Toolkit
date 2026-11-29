@@ -239,6 +239,23 @@ class GodotMultiVersionIntegrationTests(unittest.TestCase):
             f"{engine_label} {renderer}: screenshot appears blank (std={channel_std:.3f})",
         )
 
+    def test_relative_output_path_resolves_cleanly(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(tmp)
+                rel_out = Path("evidence/perf-rel-check")
+                rc = run_perf_suite_main(
+                    ["--godot", "godot-4.6.3", "--frames", "5", "--output", str(rel_out)]
+                )
+                self.assertEqual(rc, 0)
+                self.assertTrue((rel_out / "summary.json").is_file())
+                self.assertTrue((rel_out / "godot-4.6.3" / "headless-demo.json").is_file())
+            finally:
+                os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
