@@ -12,8 +12,10 @@
 
 ## Later milestones
 
-- Ownership-aware texture queue: isolated API, cancellation, cache lifetime, renderer/thread safety and regression tests before publication.
-- Visual comparison tooling with deterministic input scenes and documented tolerances.
-- Resource/performance reporting tools and asset provenance utilities.
+- [x] Standalone Godot 4 Performance Monitor module (`perf_monitor/addons/elysium_perf_monitor/`), demo scene, CSV/JSON export, and multi-version headless + Xvfb tests (candidate pending maintainer review).
+- [x] Idempotent Linux cloud/CI environment setup script (`tools/setup_environment.sh`) and cross-agent governance docs (`AGENTS.md`, `docs/`).
+- [ ] Ownership-aware texture queue: isolated API, cancellation, cache lifetime, renderer/thread safety and regression tests before publication.
+- [ ] Visual comparison tooling with deterministic input scenes and documented tolerances.
+- [ ] Resource/performance reporting tools and asset provenance utilities.
 
 No external adoption or timeline is promised. These are engineering goals, not shipped features.

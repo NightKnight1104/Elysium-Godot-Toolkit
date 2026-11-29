@@ -1,0 +1,63 @@
+name: Performance Monitor & QA CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare toolkit environment (Godot 4.6.3, 4.7.2, QA tools, Xvfb/Lavapipe)
+        shell: bash
+        run: bash tools/setup_environment.sh
+
+      - name: Static analysis and linters
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck tools/setup_environment.sh
+          actionlint
+          yamllint .github/workflows/perf-monitor-ci.yml .yamllint.yml
+          markdownlint-cli2 \
+            "AGENTS.md" "NEXT_TASK.md" "CHANGELOG.md" "ROADMAP.md" \
+            "perf_monitor/**/*.md" "docs/ARCHITECTURE.md" \
+            "docs/ENVIRONMENT.md" "docs/DEVELOPMENT_LOG.md" "docs/HANDOVER.md"
+          gdformat --check \
+            perf_monitor/addons/elysium_perf_monitor/*.gd \
+            perf_monitor/demo/*.gd perf_monitor/tests/*.gd
+          gdlint \
+            perf_monitor/addons/elysium_perf_monitor/*.gd \
+            perf_monitor/demo/*.gd perf_monitor/tests/*.gd
+          elysium-python -m ruff check tools/run_perf_monitor_tests.py tests/perf_monitor
+          elysium-python -m ruff format --check tools/run_perf_monitor_tests.py tests/perf_monitor
+          elysium-python -m mypy tools/run_perf_monitor_tests.py tests/perf_monitor
+
+      - name: Run Python unit tests and multi-version Godot (headless + Xvfb) suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          elysium-python -m pytest -v
+          elysium-python tools/run_perf_monitor_tests.py \
+            --godot godot-4.6.3 --godot godot-4.7.2 \
+            --xvfb --frames 15 --output evidence/perf-monitor
+
+      - name: Preserve Performance Monitor verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: perf-monitor-evidence
+          path: evidence/perf-monitor/
+          if-no-files-found: warn
+          retention-days: 7

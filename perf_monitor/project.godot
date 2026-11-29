@@ -1,0 +1,19 @@
+; Engine configuration file.
+; Independently runnable Godot 4 project for Elysium Performance Monitor.
+
+config_version=5
+
+[application]
+
+config/name="Elysium Performance Monitor"
+run/main_scene="res://demo/perf_monitor_demo.tscn"
+config/features=PackedStringArray("4.6")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/elysium_perf_monitor/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
