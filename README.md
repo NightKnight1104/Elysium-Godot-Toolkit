@@ -19,11 +19,22 @@ godot --headless --path repro --verbose --fixed-fps 60 --script probe.gd -- --cy
 
 Run the import first, then the probe in a fresh process. To capture evidence on Linux/macOS, redirect both output streams to a local file (`> probe.log 2>&1`). Do not publish logs without removing machine-specific paths or other private information. The probe prints `Engine.get_version_info()`, successful request/get pairs, failure counts and cache observations. Inspect the engine's exit diagnostics as well. A run without warnings does not disprove a timing-dependent race. Try multiple fresh processes and different batch sizes; repeat with the latest stable Godot build before reporting an upstream issue.
 
+## Repeatable diagnostic runner
+
+With Python 3.10+ and Godot 4 available:
+
+```sh
+python3 tools/run_probe.py --godot godot --cycles 60 --batch-size 12 --repeats 3 --output evidence/first
+python3 -m unittest discover -s tests -v
+```
+
+The runner imports an isolated temporary copy, starts fresh Godot processes with separate XDG profiles on Unix, and saves raw logs, exit codes, elapsed time and a JSON summary. Use a new output directory for each experiment. An incomplete run, engine error, timeout or mismatched request count is marked inconclusive and returns a nonzero runner exit code. A completed run that observes a leak warning is explicitly classified as such; success of the experiment is not proof of leak-free engine behavior.
+
+[Diagnostic CI](../../actions) runs Python tests and bounded Godot smoke experiments on 4.6.3 and 4.7.2. The first workflow runs must be inspected before claiming engine compatibility. See [test status](docs/TEST_STATUS.md) and [contribution guidance](CONTRIBUTING.md).
+
 ## Roadmap
 
-- Independently validate the minimal reproduction and document exact versions and results.
-- Evaluate a standalone, ownership-aware texture request queue; publish only after thread-safety and lifecycle checks.
-- Add reusable visual regression and resource/performance diagnostic tools as they mature.
+See [ROADMAP.md](ROADMAP.md) for milestones and release gates.
 
 ## Status and scope
 

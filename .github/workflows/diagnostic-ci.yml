@@ -1,0 +1,53 @@
+name: Diagnostic CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        godot: [4.6.3-stable, 4.7.2-stable]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Python unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Download official Godot and verify checksum
+        env:
+          GODOT_TAG: ${{ matrix.godot }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive="Godot_v${GODOT_TAG}_linux.x86_64.zip"
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_TAG"
+          curl --fail --location --retry 3 "$base/$archive" -o "$archive"
+          curl --fail --location --retry 3 "$base/SHA512-SUMS.txt" -o SHA512-SUMS.txt
+          awk -v file="$archive" '$2 == file || $2 == "*" file' SHA512-SUMS.txt | sha512sum --check --strict
+          unzip -q "$archive" -d godot-bin
+          bin="$RUNNER_TEMP/godot-bin/Godot_v${GODOT_TAG}_linux.x86_64"
+          chmod +x "$bin"
+          "$bin" --version
+          echo "GODOT_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Standalone diagnostic smoke test (not proof of a leak fix)
+        shell: bash
+        run: |
+          python3 tools/run_probe.py --godot "$GODOT_BIN" --cycles 2 --batch-size 12 --repeats 2 --timeout 120 --output evidence/batch
+          python3 tools/run_probe.py --godot "$GODOT_BIN" --cycles 2 --batch-size 1 --repeats 2 --timeout 120 --output evidence/serial
+      - name: Preserve diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidence-${{ matrix.godot }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
