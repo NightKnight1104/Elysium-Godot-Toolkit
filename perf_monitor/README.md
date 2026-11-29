@@ -4,12 +4,17 @@ A standalone, bounded-memory performance monitoring addon and demo project for *
 
 ## Design Principles
 
-- **Zero per-frame heap allocations:** Frame-time deltas are written in `O(1)` into a pre-allocated `PackedFloat64Array` ring buffer (`ElysiumPerfRingBuffer`). Sorting and percentile interpolation (`P50`, `P95`, `P99`) run only when a snapshot or HUD refresh is requested.
-- **Strict metric separation:** Snapshots and exports separate three measurement domains so synthetic or unavailable counters are never confused with hardware measurements:
-  1. `cpu_frame_metrics` (`measured_cpu_wall_delta`): Measured CPU main-loop inter-frame deltas (`_process(delta)` or manual `record_frame_time_ms`), current FPS, harmonic average FPS (`1000.0 / mean_frame_ms`), min, max, and R-7 linear-interpolated `P50`, `P95`, and `P99` percentiles.
-  2. `engine_metrics` (`godot_performance_singleton`): Godot `Performance` process step times, static memory usage, `ObjectDB` counts, and rasterizer counters. In `--headless` / dummy renderer sessions, rendering counters are explicitly reported as `available = false` and `null` rather than fabricated zeros.
-  3. `gpu_metrics` (`rendering_server_viewport_gpu_timestamp`): Hardware GPU viewport render times from `RenderingServer.viewport_get_measured_render_time_gpu`. Marked `available = false` (`gpu_frame_time_ms = null`) when disabled, when running headless, under `gl_compatibility` (which lacks GPU timestamp queries), or on software rasterizers (`llvmpipe` / `Lavapipe`).
-- **Non-intrusive integration:** Dropping `addons/elysium_perf_monitor/` into any Godot 4 project registers `ElysiumPerfMonitor`, `ElysiumPerfOverlay`, `ElysiumPerfRingBuffer`, and `ElysiumPerfExporter` without injecting mandatory autoload singletons.
+- **Monotonic wall-clock frame intervals (`Time.get_ticks_usec()`):** Automatic frame-interval collection anchors on the first active `_process` tick and measures real elapsed inter-frame wall time via `Time.get_ticks_usec()` paired with `Engine.get_process_frames()`. Intervals remain accurate under altered `Engine.time_scale`, unthrottled frame rates, and real CPU stalls, while `stop()`, `start()`, `reset()`, and `SceneTree.paused` transitions cleanly re-anchor without recording paused gaps as slow frames.
+- **Zero per-frame heap allocations:** Frame-time intervals are written in `O(1)` (`~0.9–1.1 µs/frame`) into a pre-allocated `PackedFloat64Array` ring buffer (`ElysiumPerfRingBuffer`). Sorting and R-7 percentile interpolation (`P50`, `P95`, `P99`) run only when a snapshot or HUD refresh is requested.
+- **Strict four-domain telemetry separation (`schema_version = 2`):** Snapshots and exports separate four measurement domains so scaled simulation deltas, engine step counters, and software rasterizers are never conflated with real wall intervals or hardware GPU timings:
+  1. `frame_interval_metrics` (`monotonic_ticks_usec`): Real inter-frame wall intervals (or manual `record_frame_time_ms` samples), current FPS, harmonic average FPS (`1000.0 / mean_frame_ms`), min, max, and R-7 linear-interpolated `P50`, `P95`, and `P99` percentiles.
+  2. `simulation_metrics` (`scene_tree_process_delta`): Active `Engine.time_scale`, scaled `_process(delta)` step duration (`last_simulation_delta_ms`), and cumulative simulation time (`cumulative_simulation_time_sec`).
+  3. `engine_metrics` (`godot_performance_singleton`): CPU step processing times (`TIME_PROCESS`, `TIME_PHYSICS_PROCESS`, `TIME_NAVIGATION_PROCESS`, plus viewport CPU render time when enabled), static memory usage, `ObjectDB` counts, and rasterizer counters (`available = false` and `null` in `--headless` / dummy mode rather than fabricated zeros).
+  4. `gpu_metrics` (`rendering_server_viewport_gpu_timestamp`): Hardware GPU viewport render times from `RenderingServer.viewport_get_measured_render_time_gpu`. Marked `available = false` (`gpu_frame_time_ms = null`) when disabled, stopped, running headless, under `gl_compatibility`, or on software rasterizers (`llvmpipe` / `Lavapipe`).
+- **Safe lifecycle & multi-instance sharing:**
+  - Viewport render-time measurement (`RenderingServer.viewport_set_measure_render_time`) is reference-counted per `Viewport` `RID`, so `stop()`, `start()`, exiting the `SceneTree`, or running multiple `ElysiumPerfMonitor` nodes on the same viewport never disables another active monitor's timing or leaves background measurement active when all monitors stop.
+  - Changing `slow_frame_thresholds_ms` to a distinct sorted threshold set increments `slow_frames.threshold_epoch` and starts a fresh forward-only cumulative counting epoch (`cumulative_counts` and `cumulative_frames_evaluated` reset to `0`), while `window_counts` immediately reflects the active rolling buffer. Assigning an identical threshold set is a no-op.
+  - `ElysiumPerfOverlay` holds its target monitor via a `WeakRef` guarded by `is_instance_valid()` and uses monotonic `Time.get_ticks_usec()` refresh throttling (`Engine.time_scale`-independent).
 
 ## Quick Integration
 
@@ -38,18 +43,33 @@ A standalone, bounded-memory performance monitoring addon and demo project for *
    monitor.start()
    ```
 
-## Running the Standalone Demo and Tests
+## Measured Self-Overhead
+
+Measured via `res://tests/benchmark_overhead.gd` (`20,000` steady-state `record_frame_time_ms` calls and `500` `get_snapshot()` + `format_snapshot_text()` calls per window size in Linux cloud VM):
+
+| Window Size | `record_frame_time_ms` (`4.6.3` / `4.7.2`) | `get_snapshot()` (`4.6.3` / `4.7.2`) | HUD Format (`4.6.3` / `4.7.2`) | Amortized Total @ 60 FPS, 4 Hz HUD (`4.6.3` / `4.7.2`) |
+| ---: | ---: | ---: | ---: | ---: |
+| `60` | `1.04 µs` / `0.91 µs` | `65.7 µs` / `63.8 µs` | `46.9 µs` / `49.2 µs` | `8.55 µs` / `8.45 µs` (`0.05%` of `16.67 ms`) |
+| `300` *(default)* | `1.03 µs` / `0.90 µs` | `144.9 µs` / `139.9 µs` | `46.9 µs` / `49.8 µs` | `13.82 µs` / `13.55 µs` (`0.08%` of `16.67 ms`) |
+| `1000` | `1.06 µs` / `0.95 µs` | `378.0 µs` / `369.0 µs` | `48.4 µs` / `48.5 µs` | `29.48 µs` / `28.79 µs` (`0.18%` of `16.67 ms`) |
+| `3600` | `1.02 µs` / `0.92 µs` | `1329.2 µs` / `1222.9 µs` | `49.9 µs` / `48.7 µs` | `92.95 µs` / `85.69 µs` (`0.56%` of `16.67 ms`) |
+
+## Running the Standalone Demo, Benchmarks, and Tests
 
 From the repository root (after running `bash tools/setup_environment.sh`):
 
 ```bash
-# Run the deterministic GDScript unit & SceneTree integration suite (111 assertions)
+# Run the deterministic GDScript unit & SceneTree integration suite (162 assertions, unthrottled)
 godot-4.6.3 --headless --path perf_monitor --editor --import
-godot-4.6.3 --headless --path perf_monitor --fixed-fps 60 --script res://tests/test_perf_monitor.gd
-godot-4.7.2 --headless --path perf_monitor --fixed-fps 60 --script res://tests/test_perf_monitor.gd
+godot-4.6.3 --headless --path perf_monitor --script res://tests/test_perf_monitor.gd -- --expect-renderer=dummy
+godot-4.7.2 --headless --path perf_monitor --script res://tests/test_perf_monitor.gd -- --expect-renderer=dummy
+
+# Run the self-overhead microbenchmark across window sizes (60, 300, 1000, 3600)
+godot-4.6.3 --headless --path perf_monitor --script res://tests/benchmark_overhead.gd
+godot-4.7.2 --headless --path perf_monitor --script res://tests/benchmark_overhead.gd
 
 # Run the automated multi-engine + Xvfb (gl_compatibility & forward_plus) runner
 elysium-python tools/run_perf_monitor_tests.py --godot godot-4.6.3 --godot godot-4.7.2 --xvfb --output evidence/perf-run
 ```
 
-> **Note on Software Rendering:** `Xvfb` runs use Mesa `llvmpipe` (OpenGL Compatibility) and `Lavapipe` (Vulkan Forward+) solely to verify rendering code paths, HUD layout, and viewport draw-call plumbing in headless CI/cloud VMs. Software rasterization timings do **not** represent real hardware GPU performance.
+> **Note on Software Rendering:** `Xvfb` runs use Mesa `llvmpipe` (OpenGL Compatibility) and `Lavapipe` (Vulkan Forward+) solely to verify rendering code paths, active renderer matching (no silent fallback), HUD layout, and viewport draw-call plumbing in headless CI/cloud VMs. Software rasterization timings do **not** represent real hardware GPU performance.

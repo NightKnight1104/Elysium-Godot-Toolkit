@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Elysium Performance Monitor GDScript tests and demo verification across Godot builds."""
+"""Run Elysium Performance Monitor GDScript tests, demo checks, and overhead benchmarks."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ DEMO_SUMMARY_RE = re.compile(
     r"^DEMO_OK frames=(\d+) samples=(\d+) backend=([^\s]+) sw=(true|false)\s*$",
     re.MULTILINE,
 )
+BENCHMARK_JSON_RE = re.compile(r"^BENCHMARK_JSON:(\{.*\})\s*$", re.MULTILINE)
 
 
 def parse_test_log(log: str, exit_code: int | None, timed_out: bool = False) -> dict[str, Any]:
@@ -67,22 +68,28 @@ def parse_demo_log(
     csv_path: Path,
     screenshot_path: Path | None = None,
     timed_out: bool = False,
+    expected_renderer: str | None = None,
 ) -> dict[str, Any]:
-    """Classify a perf_monitor_demo.tscn execution log and exported artifacts."""
+    """Classify a perf_monitor_demo.tscn execution log, active renderer, and exported artifacts."""
     matches = DEMO_SUMMARY_RE.findall(log)
     frames: int | None = None
     samples: int | None = None
     backend: str | None = None
+    active_renderer: str | None = None
     software_renderer: bool | None = None
     if len(matches) == 1:
         frames = int(matches[0][0])
         samples = int(matches[0][1])
         backend = matches[0][2]
+        active_renderer = backend.split("/", 1)[0]
         software_renderer = matches[0][3] == "true"
 
+    renderer_matches = expected_renderer is None or active_renderer == expected_renderer
     leak_warning = bool(LEAK_WARNING_RE.search(log))
     engine_errors = bool(ENGINE_ERROR_RE.search(log))
-    exports_valid = _validate_exported_files(json_path, csv_path, screenshot_path)
+    exports_valid = _validate_exported_files(
+        json_path, csv_path, screenshot_path, expected_renderer=expected_renderer
+    )
     ok = (
         not timed_out
         and exit_code == 0
@@ -91,12 +98,16 @@ def parse_demo_log(
         and frames is not None
         and samples is not None
         and samples > 0
+        and renderer_matches
         and exports_valid
     )
     return {
         "frames": frames,
         "samples": samples,
         "backend": backend,
+        "expected_renderer": expected_renderer,
+        "active_renderer": active_renderer,
+        "renderer_matches": renderer_matches,
         "software_renderer": software_renderer,
         "exports_valid": exports_valid,
         "exit_code": exit_code,
@@ -107,18 +118,73 @@ def parse_demo_log(
     }
 
 
-def _validate_exported_files(json_path: Path, csv_path: Path, screenshot_path: Path | None) -> bool:
+def parse_benchmark_log(log: str, exit_code: int | None, timed_out: bool = False) -> dict[str, Any]:
+    """Classify a benchmark_overhead.gd execution log and extract per-window timings."""
+    matches = BENCHMARK_JSON_RE.findall(log)
+    payload: dict[str, Any] | None = None
+    if len(matches) == 1:
+        try:
+            parsed = json.loads(matches[0])
+            if isinstance(parsed, dict) and isinstance(parsed.get("windows"), list):
+                payload = parsed
+        except json.JSONDecodeError:
+            payload = None
+    leak_warning = bool(LEAK_WARNING_RE.search(log))
+    engine_errors = bool(ENGINE_ERROR_RE.search(log))
+    ok = (
+        not timed_out
+        and exit_code == 0
+        and not engine_errors
+        and not leak_warning
+        and payload is not None
+        and len(payload["windows"]) >= 4
+    )
+    return {
+        "status": "passed" if ok else "failed",
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "leak_warning": leak_warning,
+        "engine_errors": engine_errors,
+        "data": payload,
+    }
+
+
+def _validate_exported_files(
+    json_path: Path,
+    csv_path: Path,
+    screenshot_path: Path | None,
+    expected_renderer: str | None = None,
+) -> bool:
     if not json_path.is_file() or not csv_path.is_file():
         return False
     try:
         payload = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    if not isinstance(payload, dict) or payload.get("schema_version") != 2:
         return False
-    cpu = payload.get("cpu_frame_metrics", {})
-    if not isinstance(cpu, dict) or not cpu.get("has_samples"):
+    interval = payload.get("frame_interval_metrics", {})
+    if (
+        not isinstance(interval, dict)
+        or interval.get("source") != "monotonic_ticks_usec"
+        or not interval.get("has_samples")
+    ):
         return False
+    sim = payload.get("simulation_metrics", {})
+    if not isinstance(sim, dict) or sim.get("source") != "scene_tree_process_delta":
+        return False
+
+    if expected_renderer is not None:
+        env = payload.get("environment", {})
+        if not isinstance(env, dict) or env.get("rendering_method") != expected_renderer:
+            return False
+        driver = str(env.get("rendering_driver", ""))
+        if expected_renderer == "forward_plus" and (
+            driver in ("", "dummy", "opengl3") or bool(env.get("is_headless_or_dummy"))
+        ):
+            return False
+        if expected_renderer == "gl_compatibility" and bool(env.get("is_headless_or_dummy")):
+            return False
 
     try:
         with csv_path.open("r", encoding="utf-8", newline="") as handle:
@@ -221,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("output directory already exists; specify a fresh directory")
 
     summary: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "frames": args.frames,
         "xvfb_enabled": bool(args.xvfb),
         "note": (
@@ -273,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary["engines"].append(engine_entry)
                 continue
 
-            # 1. Headless unit + SceneTree integration suite
+            # 1. Headless unit + SceneTree integration suite (run WITHOUT --fixed-fps)
             hl_log, hl_code, hl_to, hl_sec = run_isolated(
                 [
                     godot_bin,
@@ -281,10 +347,10 @@ def main(argv: list[str] | None = None) -> int:
                     "--verbose",
                     "--path",
                     str(proj_copy),
-                    "--fixed-fps",
-                    "60",
                     "--script",
                     "res://tests/test_perf_monitor.gd",
+                    "--",
+                    "--expect-renderer=dummy",
                 ],
                 work_root / safe_label / "profile-headless-tests",
                 args.timeout,
@@ -296,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             if hl_res["status"] != "passed":
                 overall_ok = False
 
-            # 2. Headless demo run with JSON + CSV export
+            # 2. Headless demo run with JSON + CSV export (run WITHOUT --fixed-fps)
             hl_json = engine_out / "headless-demo.json"
             hl_csv = engine_out / "headless-demo.csv"
             demo_log, demo_code, demo_to, demo_sec = run_isolated(
@@ -306,11 +372,10 @@ def main(argv: list[str] | None = None) -> int:
                     "--verbose",
                     "--path",
                     str(proj_copy),
-                    "--fixed-fps",
-                    "60",
                     "res://demo/perf_monitor_demo.tscn",
                     "--",
                     f"--auto-quit-frames={args.frames}",
+                    "--expect-renderer=dummy",
                     f"--export-json={hl_json}",
                     f"--export-csv={hl_csv}",
                 ],
@@ -318,13 +383,42 @@ def main(argv: list[str] | None = None) -> int:
                 args.timeout,
             )
             (engine_out / "headless-demo.log").write_text(demo_log, encoding="utf-8")
-            demo_res = parse_demo_log(demo_log, demo_code, hl_json, hl_csv, None, demo_to)
+            demo_res = parse_demo_log(
+                demo_log,
+                demo_code,
+                hl_json,
+                hl_csv,
+                None,
+                demo_to,
+                expected_renderer="dummy",
+            )
             demo_res.update(mode="headless_demo", seconds=round(demo_sec, 3))
             engine_entry["runs"].append(demo_res)
             if demo_res["status"] != "passed":
                 overall_ok = False
 
-            # 3. Optional Xvfb software-rendered passes (gl_compatibility + forward_plus)
+            # 3. Self-overhead microbenchmark across window sizes (60, 300, 1000, 3600)
+            bm_log, bm_code, bm_to, bm_sec = run_isolated(
+                [
+                    godot_bin,
+                    "--headless",
+                    "--path",
+                    str(proj_copy),
+                    "--script",
+                    "res://tests/benchmark_overhead.gd",
+                ],
+                work_root / safe_label / "profile-headless-benchmark",
+                args.timeout,
+            )
+            (engine_out / "headless-benchmark.log").write_text(bm_log, encoding="utf-8")
+            bm_res = parse_benchmark_log(bm_log, bm_code, bm_to)
+            bm_res.update(mode="headless_benchmark", seconds=round(bm_sec, 3))
+            engine_entry["runs"].append(bm_res)
+            engine_entry["benchmark"] = bm_res.get("data")
+            if bm_res["status"] != "passed":
+                overall_ok = False
+
+            # 4. Optional Xvfb software-rendered passes (gl_compatibility + forward_plus)
             if args.xvfb:
                 for renderer in ("gl_compatibility", "forward_plus"):
                     xvfb_test_log, xt_code, xt_to, xt_sec = run_isolated(
@@ -338,10 +432,10 @@ def main(argv: list[str] | None = None) -> int:
                             "Dummy",
                             "--path",
                             str(proj_copy),
-                            "--fixed-fps",
-                            "60",
                             "--script",
                             "res://tests/test_perf_monitor.gd",
+                            "--",
+                            f"--expect-renderer={renderer}",
                         ],
                         work_root / safe_label / f"profile-xvfb-{renderer}-tests",
                         args.timeout,
@@ -369,12 +463,11 @@ def main(argv: list[str] | None = None) -> int:
                             "Dummy",
                             "--path",
                             str(proj_copy),
-                            "--fixed-fps",
-                            "60",
                             "res://demo/perf_monitor_demo.tscn",
                             "--",
                             f"--auto-quit-frames={args.frames}",
                             "--enable-gpu-timing",
+                            f"--expect-renderer={renderer}",
                             f"--export-json={xvfb_json}",
                             f"--export-csv={xvfb_csv}",
                             f"--screenshot={xvfb_png}",
@@ -383,7 +476,15 @@ def main(argv: list[str] | None = None) -> int:
                         args.timeout,
                     )
                     (engine_out / f"xvfb-{renderer}-demo.log").write_text(xd_log, encoding="utf-8")
-                    xd_res = parse_demo_log(xd_log, xd_code, xvfb_json, xvfb_csv, xvfb_png, xd_to)
+                    xd_res = parse_demo_log(
+                        xd_log,
+                        xd_code,
+                        xvfb_json,
+                        xvfb_csv,
+                        xvfb_png,
+                        xd_to,
+                        expected_renderer=renderer,
+                    )
                     xd_res.update(mode=f"xvfb_{renderer}_demo", seconds=round(xd_sec, 3))
                     engine_entry["runs"].append(xd_res)
                     if xd_res["status"] != "passed":

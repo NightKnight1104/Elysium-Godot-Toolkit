@@ -2,25 +2,43 @@ class_name ElysiumPerfMonitor
 extends Node
 ## Standalone, bounded-memory performance monitor for Godot 4.
 ##
-## Separates three distinct measurement domains:
-##   1. `cpu_frame_metrics`: Measured wall-clock CPU frame deltas (`_process(delta)`
-##      or manual sample injection) stored in a fixed-capacity ring buffer.
-##   2. `engine_metrics`: Engine-reported counters from Godot's `Performance`
-##      singleton (process step durations, static memory, ObjectDB counts, and
-##      rasterizer draw/VRAM counters when a real or software renderer is active).
-##   3. `gpu_metrics`: Hardware GPU viewport render time via `RenderingServer`
-##      timestamp queries, reported ONLY when enabled, supported by the active
-##      backend, and running on a non-software GPU adapter. Unavailable metrics
-##      are always `null` with an explicit reason string.
+## Strictly separates four distinct measurement domains:
+##   1. `frame_interval_metrics` (`monotonic_ticks_usec`): Real wall-clock
+##      inter-frame intervals measured via `Time.get_ticks_usec()` across
+##      consecutive active process frames (`Engine.get_process_frames()`),
+##      unaffected by `Engine.time_scale` or `--fixed-fps` delta clamping.
+##   2. `simulation_metrics` (`scene_tree_process_delta`): Engine simulation
+##      `delta` passed to `_process(delta)`, `Engine.time_scale`, and cumulative
+##      simulated seconds.
+##   3. `engine_metrics` (`godot_performance_singleton`): CPU step processing
+##      durations (`TIME_PROCESS`, `TIME_PHYSICS_PROCESS`), static memory,
+##      ObjectDB counts, and active renderer statistics.
+##   4. `gpu_metrics` (`rendering_server_viewport_gpu_timestamp`): Hardware GPU
+##      viewport render time, reported ONLY when enabled on a supported
+##      non-software GPU backend. Unavailable metrics are always `null`.
+##
+## Slow-frame counter semantics:
+##   - `window_counts` always reflects frames currently inside the rolling ring
+##     buffer (`window_frames_evaluated`).
+##   - `cumulative_counts` counts all recorded frames exceeding each threshold
+##     within the current threshold epoch (`cumulative_frames_evaluated`).
+##     Assigning a different threshold set starts a new cumulative epoch at 0
+##     (re-assigning identical thresholds is a no-op).
 
 const RingBufferScript = preload("res://addons/elysium_perf_monitor/perf_ring_buffer.gd")
 const ExporterScript = preload("res://addons/elysium_perf_monitor/perf_exporter.gd")
 
-const SCHEMA_VERSION: int = 1
+const SCHEMA_VERSION: int = 2
 const DEFAULT_WINDOW_SIZE: int = 300
 const DEFAULT_SLOW_THRESHOLDS_MS: PackedFloat64Array = [16.6667, 33.3333]
 
+# Shared reference counts (`RID -> int`) so multiple ElysiumPerfMonitor instances
+# attached to the same Viewport never disable measurement while another active
+# monitor still claims it.
+static var _viewport_timing_refcounts: Dictionary = {}
+
 @export var autostart: bool = true
+@export var pause_when_tree_paused: bool = true
 
 @export_range(1, 360000, 1) var window_size: int = DEFAULT_WINDOW_SIZE:
 	get:
@@ -44,42 +62,87 @@ var slow_frame_thresholds_ms: PackedFloat64Array = PackedFloat64Array(DEFAULT_SL
 var _ring_buffer: RefCounted = RingBufferScript.new(DEFAULT_WINDOW_SIZE)
 var _thresholds_ms: PackedFloat64Array = PackedFloat64Array()
 var _cumulative_slow_counts: PackedInt64Array = PackedInt64Array()
+var _cumulative_threshold_frames: int = 0
+var _threshold_epoch: int = 1
 var _running: bool = false
 var _total_frames_recorded: int = 0
 var _rejected_samples: int = 0
+var _last_tick_usec: int = -1
+var _last_process_frame: int = -1
+var _last_simulation_delta_ms: float = NAN
+var _cumulative_simulation_time_sec: float = 0.0
 var _viewport_gpu_timing_enabled: bool = false
-var _tracked_viewport_rid: RID = RID()
+var _claimed_viewport_rid: RID = RID()
 
 
 func _init() -> void:
-	_apply_thresholds(PackedFloat64Array(DEFAULT_SLOW_THRESHOLDS_MS))
+	_apply_thresholds(PackedFloat64Array(DEFAULT_SLOW_THRESHOLDS_MS), false)
 	set_process(false)
 
 
+func _enter_tree() -> void:
+	_reset_frame_anchor()
+	if _running:
+		set_process(true)
+		_sync_viewport_timing_registration()
+
+
 func _ready() -> void:
-	_sync_viewport_timing_registration()
-	if autostart:
+	if autostart and not _running:
 		start()
+	else:
+		_sync_viewport_timing_registration()
 
 
 func _exit_tree() -> void:
-	_disable_tracked_viewport_timing()
+	_reset_frame_anchor()
+	_release_viewport_timing_claim()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_release_viewport_timing_claim()
 
 
 func _process(delta: float) -> void:
-	if _running:
-		record_frame_delta_sec(delta)
+	if not _running:
+		return
+	var tree: SceneTree = get_tree()
+	if pause_when_tree_paused and tree != null and tree.paused:
+		_reset_frame_anchor()
+		return
+
+	var now_usec: int = Time.get_ticks_usec()
+	var cur_frame: int = Engine.get_process_frames()
+	if (
+		_last_tick_usec >= 0
+		and cur_frame == _last_process_frame + 1
+		and now_usec >= _last_tick_usec
+	):
+		var wall_interval_ms: float = float(now_usec - _last_tick_usec) / 1000.0
+		if record_frame_time_ms(wall_interval_ms):
+			if not is_nan(delta) and not is_inf(delta) and delta >= 0.0:
+				_last_simulation_delta_ms = delta * 1000.0
+				_cumulative_simulation_time_sec += delta
+	_last_tick_usec = now_usec
+	_last_process_frame = cur_frame
 
 
 func start() -> void:
+	if _running:
+		_sync_viewport_timing_registration()
+		return
 	_running = true
-	_sync_viewport_timing_registration()
+	_reset_frame_anchor()
 	set_process(true)
+	_sync_viewport_timing_registration()
 
 
 func stop() -> void:
 	_running = false
+	_reset_frame_anchor()
 	set_process(false)
+	_release_viewport_timing_claim()
 
 
 func reset() -> void:
@@ -87,6 +150,10 @@ func reset() -> void:
 	_total_frames_recorded = 0
 	_rejected_samples = 0
 	_cumulative_slow_counts.fill(0)
+	_cumulative_threshold_frames = 0
+	_last_simulation_delta_ms = NAN
+	_cumulative_simulation_time_sec = 0.0
+	_reset_frame_anchor()
 
 
 func is_running() -> bool:
@@ -118,15 +185,17 @@ func set_slow_frame_thresholds_ms(thresholds: PackedFloat64Array) -> bool:
 			return false
 		validated.append(value)
 	validated.sort()
-	_apply_thresholds(validated)
+	if validated == _thresholds_ms:
+		return true
+	_apply_thresholds(validated, true)
 	return true
 
 
-func record_frame_delta_sec(delta_sec: float) -> bool:
-	if is_nan(delta_sec) or is_inf(delta_sec) or delta_sec < 0.0:
+func record_frame_delta_sec(interval_sec: float) -> bool:
+	if is_nan(interval_sec) or is_inf(interval_sec) or interval_sec < 0.0:
 		_rejected_samples += 1
 		return false
-	return record_frame_time_ms(delta_sec * 1000.0)
+	return record_frame_time_ms(interval_sec * 1000.0)
 
 
 func record_frame_time_ms(frame_time_ms: float) -> bool:
@@ -134,6 +203,7 @@ func record_frame_time_ms(frame_time_ms: float) -> bool:
 		_rejected_samples += 1
 		return false
 	_total_frames_recorded += 1
+	_cumulative_threshold_frames += 1
 	var count: int = _thresholds_ms.size()
 	for i in range(count):
 		if frame_time_ms > _thresholds_ms[i]:
@@ -152,8 +222,8 @@ func get_percentile_ms(percentile: float) -> Variant:
 func get_snapshot() -> Dictionary:
 	var env: Dictionary = _collect_environment_info()
 	var ring_summary: Dictionary = _ring_buffer.compute_summary()
-	var cpu_metrics: Dictionary = {
-		"source": "measured_cpu_wall_delta",
+	var interval_metrics: Dictionary = {
+		"source": "monotonic_ticks_usec",
 		"has_samples": ring_summary["has_samples"],
 		"current_fps": ring_summary["current_fps"],
 		"average_fps": ring_summary["average_fps"],
@@ -164,6 +234,18 @@ func get_snapshot() -> Dictionary:
 		"p50_frame_time_ms": ring_summary["p50_frame_time_ms"],
 		"p95_frame_time_ms": ring_summary["p95_frame_time_ms"],
 		"p99_frame_time_ms": ring_summary["p99_frame_time_ms"],
+	}
+
+	var sim_delta_val: Variant = (
+		null if is_nan(_last_simulation_delta_ms) else _last_simulation_delta_ms
+	)
+	var simulation_metrics: Dictionary = {
+		"source": "scene_tree_process_delta",
+		"engine_time_scale": Engine.time_scale,
+		"physics_ticks_per_second": Engine.physics_ticks_per_second,
+		"max_fps_cap": Engine.max_fps,
+		"last_simulation_delta_ms": sim_delta_val,
+		"cumulative_simulation_time_sec": _cumulative_simulation_time_sec,
 	}
 
 	var thresholds_arr: Array[float] = []
@@ -191,12 +273,16 @@ func get_snapshot() -> Dictionary:
 			"rejected_samples": _rejected_samples,
 		},
 		"environment": env,
-		"cpu_frame_metrics": cpu_metrics,
+		"frame_interval_metrics": interval_metrics,
+		"simulation_metrics": simulation_metrics,
 		"slow_frames":
 		{
 			"thresholds_ms": thresholds_arr,
 			"window_counts": window_slow_arr,
+			"window_frames_evaluated": _ring_buffer.get_count(),
 			"cumulative_counts": cumulative_slow_arr,
+			"cumulative_frames_evaluated": _cumulative_threshold_frames,
+			"threshold_epoch": _threshold_epoch,
 		},
 		"engine_metrics": engine_metrics,
 		"gpu_metrics": gpu_metrics,
@@ -230,18 +316,31 @@ func save_csv(file_path: String) -> Error:
 	return ExporterScript.write_text_file(trimmed, content)
 
 
+static func get_active_viewport_timing_refcount(viewport_rid: RID) -> int:
+	if not viewport_rid.is_valid():
+		return 0
+	return int(_viewport_timing_refcounts.get(viewport_rid, 0))
+
+
+func _reset_frame_anchor() -> void:
+	_last_tick_usec = -1
+	_last_process_frame = -1
+
+
 func _set_viewport_gpu_timing_enabled(enabled: bool) -> void:
+	if _viewport_gpu_timing_enabled == enabled:
+		return
 	_viewport_gpu_timing_enabled = enabled
 	_sync_viewport_timing_registration()
 
 
-func _apply_thresholds(sorted_thresholds: PackedFloat64Array) -> void:
+func _apply_thresholds(sorted_thresholds: PackedFloat64Array, bump_epoch: bool) -> void:
 	_thresholds_ms = sorted_thresholds
 	_cumulative_slow_counts.resize(_thresholds_ms.size())
 	_cumulative_slow_counts.fill(0)
-	if _ring_buffer != null and not _ring_buffer.is_empty():
-		for i in range(_thresholds_ms.size()):
-			_cumulative_slow_counts[i] = _ring_buffer.count_above_threshold_ms(_thresholds_ms[i])
+	_cumulative_threshold_frames = 0
+	if bump_epoch:
+		_threshold_epoch += 1
 
 
 func _collect_environment_info() -> Dictionary:
@@ -282,7 +381,6 @@ func _collect_environment_info() -> Dictionary:
 		"video_adapter_type": adapter_type,
 		"is_headless_or_dummy": is_dummy,
 		"is_software_renderer": is_software,
-		"engine_time_scale": Engine.time_scale,
 	}
 
 
@@ -292,14 +390,12 @@ func _collect_viewport_timings(env: Dictionary) -> Dictionary:
 		"render_gpu_raw_ms": null,
 		"status": "viewport_gpu_timing_disabled",
 	}
-	if env["is_headless_or_dummy"]:
-		result["status"] = "headless_or_dummy_renderer"
-		return result
-	if not _viewport_gpu_timing_enabled:
-		result["status"] = "viewport_gpu_timing_disabled"
+	var guard_status: String = _get_viewport_timing_guard_status(env)
+	if not guard_status.is_empty():
+		result["status"] = guard_status
 		return result
 
-	var vp: Viewport = get_viewport() if is_inside_tree() else null
+	var vp: Viewport = get_viewport()
 	if vp == null:
 		result["status"] = "no_viewport_available"
 		return result
@@ -314,8 +410,7 @@ func _collect_viewport_timings(env: Dictionary) -> Dictionary:
 	if not is_nan(cpu_ms) and not is_inf(cpu_ms) and cpu_ms >= 0.0:
 		result["render_cpu_ms"] = cpu_ms
 
-	var method: String = str(env["rendering_method"])
-	if method == "gl_compatibility":
+	if str(env["rendering_method"]) == "gl_compatibility":
 		result["status"] = "compatibility_renderer_no_gpu_timestamps"
 		return result
 
@@ -326,6 +421,18 @@ func _collect_viewport_timings(env: Dictionary) -> Dictionary:
 	else:
 		result["status"] = "gpu_timestamp_unavailable"
 	return result
+
+
+func _get_viewport_timing_guard_status(env: Dictionary) -> String:
+	if env["is_headless_or_dummy"]:
+		return "headless_or_dummy_renderer"
+	if not _viewport_gpu_timing_enabled:
+		return "viewport_gpu_timing_disabled"
+	if not _running:
+		return "monitor_stopped"
+	if not is_inside_tree():
+		return "not_in_scene_tree"
+	return ""
 
 
 func _collect_engine_metrics(env: Dictionary, viewport_timings: Dictionary) -> Dictionary:
@@ -387,12 +494,12 @@ func _collect_engine_metrics(env: Dictionary, viewport_timings: Dictionary) -> D
 
 	return {
 		"source": "godot_performance_singleton",
-		"timing":
+		"cpu_processing":
 		{
-			"process_time_ms": proc_sec * 1000.0 if proc_sec >= 0.0 else null,
-			"physics_process_time_ms": phys_sec * 1000.0 if phys_sec >= 0.0 else null,
-			"navigation_process_time_ms": nav_sec * 1000.0 if nav_sec >= 0.0 else null,
-			"viewport_render_cpu_time_ms": viewport_timings["render_cpu_ms"],
+			"process_step_ms": proc_sec * 1000.0 if proc_sec >= 0.0 else null,
+			"physics_step_ms": phys_sec * 1000.0 if phys_sec >= 0.0 else null,
+			"navigation_step_ms": nav_sec * 1000.0 if nav_sec >= 0.0 else null,
+			"viewport_render_cpu_ms": viewport_timings["render_cpu_ms"],
 		},
 		"memory": memory_dict,
 		"objects": objects_dict,
@@ -414,10 +521,11 @@ func _build_gpu_metrics(env: Dictionary, viewport_timings: Dictionary) -> Dictio
 	var raw_gpu_ms: Variant = viewport_timings["render_gpu_raw_ms"]
 
 	if bool(env["is_software_renderer"]):
+		var sw_reason: String = "software_rasterizer_not_hardware_gpu" if status == "ok" else status
 		return {
 			"source": "rendering_server_viewport_gpu_timestamp",
 			"available": false,
-			"reason": "software_rasterizer_not_hardware_gpu",
+			"reason": sw_reason,
 			"gpu_frame_time_ms": null,
 			"software_rasterizer_frame_time_ms": raw_gpu_ms,
 		}
@@ -441,24 +549,40 @@ func _build_gpu_metrics(env: Dictionary, viewport_timings: Dictionary) -> Dictio
 
 
 func _sync_viewport_timing_registration() -> void:
-	if not is_inside_tree():
+	var desired_rid: RID = RID()
+	if (
+		_running
+		and _viewport_gpu_timing_enabled
+		and is_inside_tree()
+		and DisplayServer.get_name() != "headless"
+	):
+		var vp: Viewport = get_viewport()
+		if vp != null:
+			var cand_rid: RID = vp.get_viewport_rid()
+			if cand_rid.is_valid():
+				desired_rid = cand_rid
+
+	if desired_rid == _claimed_viewport_rid:
 		return
-	var vp: Viewport = get_viewport()
-	if vp == null:
+
+	_release_viewport_timing_claim()
+
+	if desired_rid.is_valid():
+		var prev_count: int = int(_viewport_timing_refcounts.get(desired_rid, 0))
+		_viewport_timing_refcounts[desired_rid] = prev_count + 1
+		if prev_count == 0:
+			RenderingServer.viewport_set_measure_render_time(desired_rid, true)
+		_claimed_viewport_rid = desired_rid
+
+
+func _release_viewport_timing_claim() -> void:
+	if not _claimed_viewport_rid.is_valid():
 		return
-	var vp_rid: RID = vp.get_viewport_rid()
-	if not vp_rid.is_valid():
-		return
-	if _viewport_gpu_timing_enabled:
-		if _tracked_viewport_rid.is_valid() and _tracked_viewport_rid != vp_rid:
-			RenderingServer.viewport_set_measure_render_time(_tracked_viewport_rid, false)
-		RenderingServer.viewport_set_measure_render_time(vp_rid, true)
-		_tracked_viewport_rid = vp_rid
+	var rid: RID = _claimed_viewport_rid
+	_claimed_viewport_rid = RID()
+	var current_count: int = int(_viewport_timing_refcounts.get(rid, 0))
+	if current_count <= 1:
+		_viewport_timing_refcounts.erase(rid)
+		RenderingServer.viewport_set_measure_render_time(rid, false)
 	else:
-		_disable_tracked_viewport_timing()
-
-
-func _disable_tracked_viewport_timing() -> void:
-	if _tracked_viewport_rid.is_valid():
-		RenderingServer.viewport_set_measure_render_time(_tracked_viewport_rid, false)
-		_tracked_viewport_rid = RID()
+		_viewport_timing_refcounts[rid] = current_count - 1

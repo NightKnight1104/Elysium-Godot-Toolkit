@@ -14,6 +14,7 @@ extends Node2D
 ##   --export-csv=<path>      : Write final snapshot CSV before quitting
 ##   --screenshot=<path>      : Save viewport PNG before quitting (non-headless)
 ##   --enable-gpu-timing      : Opt into viewport render-time measurement
+##   --expect-renderer=<str>  : Fail with exit code 2 if active renderer mismatches
 
 const BAR_COUNT: int = 24
 
@@ -23,6 +24,7 @@ var _auto_quit_frames: int = 0
 var _export_json_path: String = ""
 var _export_csv_path: String = ""
 var _screenshot_path: String = ""
+var _expected_renderer: String = ""
 
 @onready var _monitor: Node = $PerfMonitor
 @onready var _overlay: CanvasLayer = $PerfOverlay
@@ -96,6 +98,8 @@ func _parse_cli_args() -> void:
 			_export_csv_path = arg.substr("--export-csv=".length())
 		elif arg.begins_with("--screenshot="):
 			_screenshot_path = arg.substr("--screenshot=".length())
+		elif arg.begins_with("--expect-renderer="):
+			_expected_renderer = arg.substr("--expect-renderer=".length())
 		elif arg == "--enable-gpu-timing":
 			_monitor.enable_viewport_gpu_timing = true
 
@@ -132,13 +136,22 @@ func _finish_automated_run() -> void:
 	var snap: Dictionary = _monitor.get_snapshot()
 	var env: Dictionary = snap["environment"]
 	var state: Dictionary = snap["monitor_state"]
+	var active_renderer: String = str(env["rendering_method"])
+	if not _expected_renderer.is_empty() and active_renderer != _expected_renderer:
+		push_error(
+			(
+				"Renderer fallback or mismatch detected: expected '%s', got '%s' (driver '%s')."
+				% [_expected_renderer, active_renderer, str(env["rendering_driver"])]
+			)
+		)
+		exit_code = 2
 	print(
 		(
 			"DEMO_OK frames=%d samples=%d backend=%s/%s sw=%s"
 			% [
 				_frame_counter,
 				int(state["window_sample_count"]),
-				str(env["rendering_method"]),
+				active_renderer,
 				str(env["display_server"]),
 				str(env["is_software_renderer"]),
 			]

@@ -8,6 +8,7 @@ extends RefCounted
 
 const CSV_COLUMNS: PackedStringArray = [
 	"timestamp_utc",
+	"schema_version",
 	"engine_version",
 	"display_server",
 	"rendering_method",
@@ -29,13 +30,19 @@ const CSV_COLUMNS: PackedStringArray = [
 	"p50_frame_time_ms",
 	"p95_frame_time_ms",
 	"p99_frame_time_ms",
+	"engine_time_scale",
+	"last_simulation_delta_ms",
+	"cumulative_simulation_time_sec",
 	"slow_frame_thresholds_ms",
 	"slow_frames_window",
+	"slow_frames_window_evaluated",
 	"slow_frames_cumulative",
-	"engine_process_time_ms",
-	"engine_physics_process_time_ms",
-	"engine_navigation_process_time_ms",
-	"viewport_render_cpu_time_ms",
+	"slow_frames_cumulative_evaluated",
+	"slow_frames_threshold_epoch",
+	"cpu_process_step_ms",
+	"cpu_physics_step_ms",
+	"cpu_navigation_step_ms",
+	"viewport_render_cpu_ms",
 	"memory_available",
 	"memory_static_bytes",
 	"memory_static_max_bytes",
@@ -133,10 +140,11 @@ static func write_text_file(file_path: String, content: String) -> Error:
 static func _format_snapshot_csv_row(snap: Dictionary) -> String:
 	var env: Dictionary = snap.get("environment", {})
 	var state: Dictionary = snap.get("monitor_state", {})
-	var cpu: Dictionary = snap.get("cpu_frame_metrics", {})
+	var interval: Dictionary = snap.get("frame_interval_metrics", {})
+	var sim: Dictionary = snap.get("simulation_metrics", {})
 	var slow: Dictionary = snap.get("slow_frames", {})
 	var eng: Dictionary = snap.get("engine_metrics", {})
-	var timing: Dictionary = eng.get("timing", {})
+	var cpu_proc: Dictionary = eng.get("cpu_processing", {})
 	var mem: Dictionary = eng.get("memory", {})
 	var obj: Dictionary = eng.get("objects", {})
 	var rnd: Dictionary = eng.get("rendering", {})
@@ -145,6 +153,7 @@ static func _format_snapshot_csv_row(snap: Dictionary) -> String:
 	var cells: PackedStringArray = PackedStringArray(
 		[
 			_csv_text(snap.get("timestamp_utc", "")),
+			_csv_scalar(snap.get("schema_version", null)),
 			_csv_text(env.get("engine_version", "")),
 			_csv_text(env.get("display_server", "")),
 			_csv_text(env.get("rendering_method", "")),
@@ -157,22 +166,28 @@ static func _format_snapshot_csv_row(snap: Dictionary) -> String:
 			_csv_scalar(state.get("window_sample_count", null)),
 			_csv_scalar(state.get("total_frames_recorded", null)),
 			_csv_scalar(state.get("rejected_samples", null)),
-			_csv_float(cpu.get("current_fps", null)),
-			_csv_float(cpu.get("average_fps", null)),
-			_csv_float(cpu.get("current_frame_time_ms", null)),
-			_csv_float(cpu.get("average_frame_time_ms", null)),
-			_csv_float(cpu.get("min_frame_time_ms", null)),
-			_csv_float(cpu.get("max_frame_time_ms", null)),
-			_csv_float(cpu.get("p50_frame_time_ms", null)),
-			_csv_float(cpu.get("p95_frame_time_ms", null)),
-			_csv_float(cpu.get("p99_frame_time_ms", null)),
+			_csv_float(interval.get("current_fps", null)),
+			_csv_float(interval.get("average_fps", null)),
+			_csv_float(interval.get("current_frame_time_ms", null)),
+			_csv_float(interval.get("average_frame_time_ms", null)),
+			_csv_float(interval.get("min_frame_time_ms", null)),
+			_csv_float(interval.get("max_frame_time_ms", null)),
+			_csv_float(interval.get("p50_frame_time_ms", null)),
+			_csv_float(interval.get("p95_frame_time_ms", null)),
+			_csv_float(interval.get("p99_frame_time_ms", null)),
+			_csv_float(sim.get("engine_time_scale", null)),
+			_csv_float(sim.get("last_simulation_delta_ms", null)),
+			_csv_float(sim.get("cumulative_simulation_time_sec", null)),
 			_csv_array(slow.get("thresholds_ms", [])),
 			_csv_array(slow.get("window_counts", [])),
+			_csv_scalar(slow.get("window_frames_evaluated", null)),
 			_csv_array(slow.get("cumulative_counts", [])),
-			_csv_float(timing.get("process_time_ms", null)),
-			_csv_float(timing.get("physics_process_time_ms", null)),
-			_csv_float(timing.get("navigation_process_time_ms", null)),
-			_csv_float(timing.get("viewport_render_cpu_time_ms", null)),
+			_csv_scalar(slow.get("cumulative_frames_evaluated", null)),
+			_csv_scalar(slow.get("threshold_epoch", null)),
+			_csv_float(cpu_proc.get("process_step_ms", null)),
+			_csv_float(cpu_proc.get("physics_step_ms", null)),
+			_csv_float(cpu_proc.get("navigation_step_ms", null)),
+			_csv_float(cpu_proc.get("viewport_render_cpu_ms", null)),
 			_csv_scalar(mem.get("available", null)),
 			_csv_scalar(mem.get("static_bytes", null)),
 			_csv_scalar(mem.get("static_max_bytes", null)),

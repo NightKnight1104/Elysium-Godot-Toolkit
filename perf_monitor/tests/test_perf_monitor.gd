@@ -1,5 +1,5 @@
 extends SceneTree
-## Deterministic GDScript unit and integration test suite for
+## Deterministic GDScript unit and SceneTree integration test suite for
 ## Elysium Performance Monitor.
 
 const RingBufferScript = preload("res://addons/elysium_perf_monitor/perf_ring_buffer.gd")
@@ -11,10 +11,18 @@ const EPSILON: float = 1e-4
 
 var _passed: int = 0
 var _failed: int = 0
+var _expected_renderer: String = ""
 
 
 func _initialize() -> void:
+	_parse_args()
 	_run_all.call_deferred()
+
+
+func _parse_args() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--expect-renderer="):
+			_expected_renderer = arg.substr("--expect-renderer=".length()).strip_edges()
 
 
 func _run_all() -> void:
@@ -25,11 +33,16 @@ func _run_all() -> void:
 	_test_known_statistics_and_percentiles()
 	_test_percentile_edge_cases()
 	_test_ring_buffer_wraparound_and_resize()
-	_test_slow_frame_thresholds()
+	_test_slow_frame_thresholds_and_epochs()
 	_test_error_handling_and_invalid_inputs()
 	_test_csv_and_json_export()
-	await _test_scene_tree_lifecycle_and_overlay()
+	await _test_scene_tree_lifecycle_and_renderer_match()
+	await _test_monotonic_timing_time_scale_delay_and_pause()
+	await _test_viewport_gpu_timing_lifecycle_and_multi_instance()
+	await _test_overlay_freed_monitor_safety()
 
+	Engine.time_scale = 1.0
+	paused = false
 	print("TEST_SUMMARY passed=%d failed=%d" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -63,17 +76,21 @@ func _check_near(actual: Variant, expected: float, label: String, tol: float = E
 func _test_empty_window() -> void:
 	var monitor: Node = MonitorScript.new()
 	var snap: Dictionary = monitor.get_snapshot()
-	var cpu: Dictionary = snap["cpu_frame_metrics"]
-	_check(cpu["has_samples"] == false, "empty: has_samples is false")
-	_check(cpu["current_fps"] == null, "empty: current_fps is null (not 0)")
-	_check(cpu["average_fps"] == null, "empty: average_fps is null (not 0)")
-	_check(cpu["current_frame_time_ms"] == null, "empty: current_frame_time_ms is null")
-	_check(cpu["average_frame_time_ms"] == null, "empty: average_frame_time_ms is null")
-	_check(cpu["min_frame_time_ms"] == null, "empty: min_frame_time_ms is null")
-	_check(cpu["max_frame_time_ms"] == null, "empty: max_frame_time_ms is null")
-	_check(cpu["p50_frame_time_ms"] == null, "empty: p50_frame_time_ms is null")
-	_check(cpu["p95_frame_time_ms"] == null, "empty: p95_frame_time_ms is null")
-	_check(cpu["p99_frame_time_ms"] == null, "empty: p99_frame_time_ms is null")
+	var interval: Dictionary = snap["frame_interval_metrics"]
+	var sim: Dictionary = snap["simulation_metrics"]
+	_check(interval["source"] == "monotonic_ticks_usec", "empty: interval source is monotonic")
+	_check(interval["has_samples"] == false, "empty: has_samples is false")
+	_check(interval["current_fps"] == null, "empty: current_fps is null (not 0)")
+	_check(interval["average_fps"] == null, "empty: average_fps is null (not 0)")
+	_check(interval["current_frame_time_ms"] == null, "empty: current_frame_time_ms is null")
+	_check(interval["average_frame_time_ms"] == null, "empty: average_frame_time_ms is null")
+	_check(interval["min_frame_time_ms"] == null, "empty: min_frame_time_ms is null")
+	_check(interval["max_frame_time_ms"] == null, "empty: max_frame_time_ms is null")
+	_check(interval["p50_frame_time_ms"] == null, "empty: p50_frame_time_ms is null")
+	_check(interval["p95_frame_time_ms"] == null, "empty: p95_frame_time_ms is null")
+	_check(interval["p99_frame_time_ms"] == null, "empty: p99_frame_time_ms is null")
+	_check(sim["last_simulation_delta_ms"] == null, "empty: last_simulation_delta_ms is null")
+	_check_near(sim["cumulative_simulation_time_sec"], 0.0, "empty: cumulative sim time 0")
 	_check(monitor.get_percentile_ms(50.0) == null, "empty: get_percentile_ms returns null")
 	monitor.free()
 
@@ -84,17 +101,17 @@ func _test_known_statistics_and_percentiles() -> void:
 	for v in [10.0, 20.0, 30.0, 40.0, 50.0]:
 		_check(monitor.record_frame_time_ms(v), "record sample %.1f" % v)
 
-	var cpu: Dictionary = monitor.get_snapshot()["cpu_frame_metrics"]
-	_check(cpu["has_samples"] == true, "known5: has_samples true")
-	_check_near(cpu["current_frame_time_ms"], 50.0, "known5: current_frame_time_ms")
-	_check_near(cpu["average_frame_time_ms"], 30.0, "known5: average_frame_time_ms")
-	_check_near(cpu["min_frame_time_ms"], 10.0, "known5: min_frame_time_ms")
-	_check_near(cpu["max_frame_time_ms"], 50.0, "known5: max_frame_time_ms")
-	_check_near(cpu["p50_frame_time_ms"], 30.0, "known5: p50")
-	_check_near(cpu["p95_frame_time_ms"], 48.0, "known5: p95")
-	_check_near(cpu["p99_frame_time_ms"], 49.6, "known5: p99")
-	_check_near(cpu["current_fps"], 20.0, "known5: current_fps")
-	_check_near(cpu["average_fps"], 1000.0 / 30.0, "known5: harmonic average_fps")
+	var interval: Dictionary = monitor.get_snapshot()["frame_interval_metrics"]
+	_check(interval["has_samples"] == true, "known5: has_samples true")
+	_check_near(interval["current_frame_time_ms"], 50.0, "known5: current_frame_time_ms")
+	_check_near(interval["average_frame_time_ms"], 30.0, "known5: average_frame_time_ms")
+	_check_near(interval["min_frame_time_ms"], 10.0, "known5: min_frame_time_ms")
+	_check_near(interval["max_frame_time_ms"], 50.0, "known5: max_frame_time_ms")
+	_check_near(interval["p50_frame_time_ms"], 30.0, "known5: p50")
+	_check_near(interval["p95_frame_time_ms"], 48.0, "known5: p95")
+	_check_near(interval["p99_frame_time_ms"], 49.6, "known5: p99")
+	_check_near(interval["current_fps"], 20.0, "known5: current_fps")
+	_check_near(interval["average_fps"], 1000.0 / 30.0, "known5: harmonic average_fps")
 
 	# 100-frame spike distribution: 95x 16ms, 4x 25ms, 1x 50ms -> mean = 16.70ms
 	monitor.reset()
@@ -105,11 +122,11 @@ func _test_known_statistics_and_percentiles() -> void:
 	monitor.record_frame_time_ms(50.0)
 
 	var spike_snap: Dictionary = monitor.get_snapshot()
-	var spike_cpu: Dictionary = spike_snap["cpu_frame_metrics"]
-	_check_near(spike_cpu["average_frame_time_ms"], 16.7, "spike100: mean 16.7ms")
-	_check_near(spike_cpu["p50_frame_time_ms"], 16.0, "spike100: p50 16.0ms")
-	_check_near(spike_cpu["p95_frame_time_ms"], 16.45, "spike100: p95 16.45ms")
-	_check_near(spike_cpu["p99_frame_time_ms"], 25.25, "spike100: p99 25.25ms")
+	var spike_int: Dictionary = spike_snap["frame_interval_metrics"]
+	_check_near(spike_int["average_frame_time_ms"], 16.7, "spike100: mean 16.7ms")
+	_check_near(spike_int["p50_frame_time_ms"], 16.0, "spike100: p50 16.0ms")
+	_check_near(spike_int["p95_frame_time_ms"], 16.45, "spike100: p95 16.45ms")
+	_check_near(spike_int["p99_frame_time_ms"], 25.25, "spike100: p99 25.25ms")
 	var slow: Dictionary = spike_snap["slow_frames"]
 	_check(slow["window_counts"] == [5, 1], "spike100: slow frame window counts [5, 1]")
 	_check(slow["cumulative_counts"] == [5, 1], "spike100: slow frame cumulative counts [5, 1]")
@@ -139,7 +156,6 @@ func _test_percentile_edge_cases() -> void:
 	_check(rb.get_percentile_ms(NAN) == null, "bounds: NAN percentile returns null")
 	_check(rb.get_percentile_ms(INF) == null, "bounds: INF percentile returns null")
 
-	# Zero-ms sample does not divide by zero
 	rb.clear()
 	_check(rb.push_sample_ms(0.0), "zero sample accepted")
 	var zero_summary: Dictionary = rb.compute_summary()
@@ -160,7 +176,6 @@ func _test_ring_buffer_wraparound_and_resize() -> void:
 		"ring5: chronological oldest-to-newest preserved across wraparound"
 	)
 
-	# Stress boundedness over 5,000 samples
 	var stress_rb: RefCounted = RingBufferScript.new(60)
 	var objects_before: int = int(Performance.get_monitor(Performance.OBJECT_COUNT))
 	for i in range(1, 5001):
@@ -185,7 +200,7 @@ func _test_ring_buffer_wraparound_and_resize() -> void:
 	_check(stress_rb.get_capacity() == 4, "capacity unchanged after rejected resizes")
 
 
-func _test_slow_frame_thresholds() -> void:
+func _test_slow_frame_thresholds_and_epochs() -> void:
 	var monitor: Node = MonitorScript.new()
 	monitor.set_window_size(4)
 	_check(
@@ -199,10 +214,45 @@ func _test_slow_frame_thresholds() -> void:
 	for ms in [25.0, 15.0, 5.0, 8.0, 9.0, 12.0]:
 		monitor.record_frame_time_ms(ms)
 	# Window of 4 holds [5.0, 8.0, 9.0, 12.0]: >10ms has 1, >20ms has 0.
-	# Cumulative across all 6 samples: >10ms has 3 (25, 15, 12), >20ms has 1 (25).
-	var slow: Dictionary = monitor.get_snapshot()["slow_frames"]
-	_check(slow["window_counts"] == [1, 0], "slow window evicted old spikes -> [1, 0]")
-	_check(slow["cumulative_counts"] == [3, 1], "slow cumulative retained -> [3, 1]")
+	# Cumulative across all 6 samples in epoch 2: >10ms has 3 (25, 15, 12), >20ms has 1 (25).
+	var slow_initial: Dictionary = monitor.get_snapshot()["slow_frames"]
+	_check(slow_initial["window_counts"] == [1, 0], "slow window evicted old spikes -> [1, 0]")
+	_check(slow_initial["window_frames_evaluated"] == 4, "slow window_frames_evaluated == 4")
+	_check(slow_initial["cumulative_counts"] == [3, 1], "slow cumulative retained -> [3, 1]")
+	_check(slow_initial["cumulative_frames_evaluated"] == 6, "slow cumulative_frames == 6")
+	_check(slow_initial["threshold_epoch"] == 2, "threshold_epoch incremented to 2")
+
+	# Re-assigning the exact same threshold values (even unsorted) must NOT reset cumulative stats.
+	_check(
+		monitor.set_slow_frame_thresholds_ms(PackedFloat64Array([20.0, 10.0])),
+		"identical thresholds accepted as no-op"
+	)
+	var slow_same: Dictionary = monitor.get_snapshot()["slow_frames"]
+	_check(slow_same["cumulative_counts"] == [3, 1], "identical thresholds keep cumulative counts")
+	_check(slow_same["cumulative_frames_evaluated"] == 6, "identical thresholds keep frame count")
+	_check(slow_same["threshold_epoch"] == 2, "identical thresholds keep epoch 2")
+
+	# Changing thresholds starts a clean forward-only cumulative epoch at 0 without fabricating
+	# partial history from evicted samples, while window_counts immediately reflects the buffer.
+	_check(
+		monitor.set_slow_frame_thresholds_ms(PackedFloat64Array([11.0, 25.0])),
+		"modified thresholds start new epoch"
+	)
+	var slow_new_epoch: Dictionary = monitor.get_snapshot()["slow_frames"]
+	_check(slow_new_epoch["threshold_epoch"] == 3, "threshold_epoch incremented to 3")
+	_check(slow_new_epoch["window_counts"] == [1, 0], "window_counts re-evaluated immediately")
+	_check(slow_new_epoch["cumulative_counts"] == [0, 0], "new epoch starts cumulative at [0, 0]")
+	_check(
+		slow_new_epoch["cumulative_frames_evaluated"] == 0,
+		"new epoch starts cumulative_frames_evaluated at 0"
+	)
+	_check(monitor.get_total_frames_recorded() == 6, "total_frames_recorded preserved across epoch")
+
+	monitor.record_frame_time_ms(30.0)
+	var slow_after_push: Dictionary = monitor.get_snapshot()["slow_frames"]
+	_check(slow_after_push["cumulative_counts"] == [1, 1], "new epoch counts subsequent slow frame")
+	_check(slow_after_push["cumulative_frames_evaluated"] == 1, "new epoch evaluated 1 frame")
+	_check(monitor.get_total_frames_recorded() == 7, "total_frames_recorded incremented to 7")
 	monitor.free()
 
 
@@ -254,6 +304,7 @@ func _test_csv_and_json_export() -> void:
 	var parsed: Variant = JSON.parse_string(json_no_samples)
 	_check(typeof(parsed) == TYPE_DICTIONARY, "json parses as Dictionary")
 	var parsed_dict: Dictionary = parsed
+	_check(parsed_dict["schema_version"] == 2, "json schema_version == 2")
 	_check(not parsed_dict.has("window_samples_ms"), "json omits samples when false")
 	_check(
 		parsed_dict["gpu_metrics"]["gpu_frame_time_ms"] == null, "json preserves null GPU metric"
@@ -268,7 +319,6 @@ func _test_csv_and_json_export() -> void:
 	_check(csv_lines.size() == 2, "csv has header + 1 data row")
 	var header_cols: PackedStringArray = csv_lines[0].split(",")
 	_check(header_cols.size() == ExporterScript.CSV_COLUMNS.size(), "csv header column count")
-	# Last column is gpu_frame_time_ms, which must be empty (not 0) when unavailable.
 	_check(csv_lines[1].ends_with(","), "csv unavailable trailing gpu_frame_time_ms is empty cell")
 
 	var raw_samples_csv: String = ExporterScript.samples_to_csv(monitor.get_window_samples_ms())
@@ -277,7 +327,6 @@ func _test_csv_and_json_export() -> void:
 		"samples_to_csv formats index, ms, and fps"
 	)
 
-	# Formula injection guard check via crafted snapshot
 	var crafted: Dictionary = monitor.get_snapshot()
 	crafted["environment"]["video_adapter_name"] = "=CMD|'/C calc'!A0"
 	var safe_csv: String = ExporterScript.snapshot_to_csv(crafted)
@@ -294,7 +343,7 @@ func _test_csv_and_json_export() -> void:
 	monitor.free()
 
 
-func _test_scene_tree_lifecycle_and_overlay() -> void:
+func _test_scene_tree_lifecycle_and_renderer_match() -> void:
 	var monitor: Node = MonitorScript.new()
 	monitor.autostart = false
 	monitor.window_size = 32
@@ -317,15 +366,18 @@ func _test_scene_tree_lifecycle_and_overlay() -> void:
 
 	monitor.start()
 	_check(monitor.is_running(), "lifecycle: start() sets running=true")
+	# Tick 1 establishes the monotonic anchor; ticks 2..4 record intervals.
+	await process_frame
+	_check(monitor.get_sample_count() == 0, "lifecycle: first process tick anchors without sample")
 	await process_frame
 	await process_frame
 	await process_frame
-	var recorded_after_start: int = monitor.get_sample_count()
-	_check(recorded_after_start >= 2, "lifecycle: live frames recorded after start()")
+	_check(monitor.get_sample_count() == 3, "lifecycle: 3 intervals recorded across 4 ticks")
 
 	overlay.refresh_now()
 	var hud_text: String = overlay.get_overlay_text()
-	_check(hud_text.contains("CPU FPS (measured):"), "overlay renders measured CPU FPS")
+	_check(hud_text.contains("Wall FPS (monotonic):"), "overlay renders monotonic Wall FPS")
+	_check(hud_text.contains("Sim Delta:"), "overlay renders separated Sim Delta & CPU Step")
 	_check(
 		hud_text.contains("Hardware GPU Frame: unavailable"),
 		"overlay explicitly marks unavailable hardware GPU timing"
@@ -333,6 +385,26 @@ func _test_scene_tree_lifecycle_and_overlay() -> void:
 
 	var snap: Dictionary = monitor.get_snapshot()
 	var env: Dictionary = snap["environment"]
+	if not _expected_renderer.is_empty():
+		_check(
+			str(env["rendering_method"]) == _expected_renderer,
+			(
+				"renderer match: expected '%s', got '%s'"
+				% [_expected_renderer, str(env["rendering_method"])]
+			)
+		)
+		if _expected_renderer == "forward_plus":
+			_check(
+				(
+					str(env["rendering_driver"]) != "opengl3"
+					and str(env["rendering_driver"]) != "dummy"
+				),
+				(
+					"forward_plus did not fall back to opengl3/dummy (driver=%s)"
+					% str(env["rendering_driver"])
+				)
+			)
+
 	if DisplayServer.get_name() == "headless":
 		_check(bool(env["is_headless_or_dummy"]), "headless detected accurately")
 		_check(
@@ -377,3 +449,225 @@ func _test_scene_tree_lifecycle_and_overlay() -> void:
 		int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) == 0,
 		"cleanup: zero orphan nodes after freeing monitor and overlay"
 	)
+
+
+func _test_monotonic_timing_time_scale_delay_and_pause() -> void:
+	var monitor: Node = MonitorScript.new()
+	monitor.window_size = 32
+	root.add_child(monitor)
+
+	# Alter Engine.time_scale drastically (0.2x) and inject real 12 ms delays per frame.
+	Engine.time_scale = 0.2
+	await process_frame  # Anchor tick
+	for _i in range(4):
+		OS.delay_usec(12000)
+		await process_frame
+
+	var snap: Dictionary = monitor.get_snapshot()
+	var interval: Dictionary = snap["frame_interval_metrics"]
+	var sim: Dictionary = snap["simulation_metrics"]
+	var cpu_proc: Dictionary = snap["engine_metrics"]["cpu_processing"]
+
+	_check(monitor.get_sample_count() == 4, "monotonic: recorded 4 delayed intervals")
+	_check(
+		float(interval["min_frame_time_ms"]) >= 11.0,
+		(
+			"monotonic: min_frame_time_ms (%.2f) reflects >=12ms real wall stall despite time_scale=0.2"
+			% float(interval["min_frame_time_ms"])
+		)
+	)
+	_check_near(float(sim["engine_time_scale"]), 0.2, "sim: engine_time_scale recorded as 0.2")
+	_check(sim["last_simulation_delta_ms"] != null, "sim: last_simulation_delta_ms populated")
+	_check(
+		float(sim["last_simulation_delta_ms"]) < float(interval["current_frame_time_ms"]) * 0.6,
+		(
+			"sim: scaled simulation delta (%.2f ms) separated from real wall interval (%.2f ms)"
+			% [float(sim["last_simulation_delta_ms"]), float(interval["current_frame_time_ms"])]
+		)
+	)
+	_check(cpu_proc["process_step_ms"] != null, "engine: cpu_processing.process_step_ms populated")
+
+	# Verify stop() -> 40ms wait -> start() never records the stopped gap as a slow frame.
+	Engine.time_scale = 1.0
+	monitor.stop()
+	monitor.reset()
+	OS.delay_usec(40000)
+	monitor.start()
+	await process_frame  # Anchor tick after restart
+	OS.delay_usec(3000)
+	await process_frame
+	var post_stop_max: float = float(
+		monitor.get_snapshot()["frame_interval_metrics"]["max_frame_time_ms"]
+	)
+	_check(
+		post_stop_max < 30.0,
+		"stop/start gap excluded from recorded intervals (max=%.2f ms)" % post_stop_max
+	)
+
+	# Verify SceneTree.paused = true -> 45ms wait -> paused = false excludes pause duration,
+	# even when monitor uses PROCESS_MODE_ALWAYS with pause_when_tree_paused = true.
+	monitor.process_mode = Node.PROCESS_MODE_ALWAYS
+	monitor.pause_when_tree_paused = true
+	monitor.reset()
+	await process_frame  # Anchor tick
+	OS.delay_usec(3000)
+	await process_frame
+	_check(monitor.get_sample_count() == 1, "pause test: 1 sample before pause")
+
+	paused = true
+	OS.delay_usec(45000)
+	await process_frame
+	await process_frame
+	_check(monitor.get_sample_count() == 1, "pause test: no samples recorded while paused")
+
+	paused = false
+	await process_frame  # Re-anchor tick after unpause
+	OS.delay_usec(3000)
+	await process_frame
+	_check(monitor.get_sample_count() == 2, "pause test: resumed recording after unpause")
+	var post_pause_max: float = float(
+		monitor.get_snapshot()["frame_interval_metrics"]["max_frame_time_ms"]
+	)
+	_check(
+		post_pause_max < 30.0,
+		"pause duration excluded from recorded intervals (max=%.2f ms)" % post_pause_max
+	)
+
+	monitor.queue_free()
+	await process_frame
+
+
+func _test_viewport_gpu_timing_lifecycle_and_multi_instance() -> void:
+	var vp_rid: RID = root.get_viewport_rid()
+	var is_headless: bool = DisplayServer.get_name() == "headless"
+	var expected_unit: int = 0 if is_headless else 1
+
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0, "vp_refcount: starts at 0"
+	)
+
+	var mon_a: Node = MonitorScript.new()
+	mon_a.autostart = false
+	mon_a.enable_viewport_gpu_timing = true
+
+	var mon_b: Node = MonitorScript.new()
+	mon_b.autostart = false
+	mon_b.enable_viewport_gpu_timing = true
+
+	root.add_child(mon_a)
+	root.add_child(mon_b)
+	await process_frame
+
+	# Stopped monitors must NOT enable viewport timing on _ready().
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
+		"vp_refcount: autostart=false keeps viewport timing disabled while stopped"
+	)
+
+	mon_a.start()
+	mon_a.start()  # Idempotent repeat start() must not double-increment.
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit,
+		"vp_refcount: mon_a start claims 1 ref (idempotent)"
+	)
+
+	mon_b.start()
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit * 2,
+		"vp_refcount: mon_a + mon_b hold 2 independent claims"
+	)
+
+	# Stopping mon_b must leave mon_a's viewport measurement active.
+	mon_b.stop()
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit,
+		"vp_refcount: mon_b.stop() decrements without disabling mon_a"
+	)
+
+	# Removing running mon_a from SceneTree releases claim; re-adding restores it.
+	root.remove_child(mon_a)
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
+		"vp_refcount: removing mon_a from SceneTree releases claim"
+	)
+	root.add_child(mon_a)
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit,
+		"vp_refcount: re-adding running mon_a restores claim"
+	)
+
+	# Toggling enable_viewport_gpu_timing while running updates claim immediately.
+	mon_a.enable_viewport_gpu_timing = false
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
+		"vp_refcount: disabling property releases claim"
+	)
+	mon_a.enable_viewport_gpu_timing = true
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit,
+		"vp_refcount: re-enabling property restores claim"
+	)
+
+	# Stopping mon_a releases claim; restarting and freeing directly releases via PREDELETE.
+	mon_a.stop()
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
+		"vp_refcount: mon_a.stop() releases final claim"
+	)
+	mon_a.start()
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == expected_unit,
+		"vp_refcount: mon_a restart claims again"
+	)
+	mon_a.free()
+	mon_b.free()
+	_check(
+		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
+		"vp_refcount: freeing monitors leaves refcount strictly 0"
+	)
+
+
+func _test_overlay_freed_monitor_safety() -> void:
+	var overlay: CanvasLayer = OverlayScript.new()
+	overlay.refresh_interval_sec = 0.05
+	var temp_mon: Node = MonitorScript.new()
+	temp_mon.record_frame_time_ms(16.0)
+
+	root.add_child(temp_mon)
+	root.add_child(overlay)
+	overlay.set_monitor(temp_mon)
+	await process_frame
+	_check(
+		overlay.get_overlay_text().contains("Wall FPS (monotonic):"),
+		"overlay_freed: bound monitor renders metrics"
+	)
+
+	# Immediately free monitor while overlay stays alive and refreshes.
+	temp_mon.free()
+	_check(overlay.get_monitor() == null, "overlay_freed: get_monitor() safely returns null")
+	OS.delay_usec(60000)
+	await process_frame
+	overlay.refresh_now()
+	_check(
+		overlay.get_overlay_text().contains("no monitor bound"),
+		"overlay_freed: refresh after monitor.free() falls back cleanly without error"
+	)
+
+	# Also verify deferred queue_free() across frames.
+	var queued_mon: Node = MonitorScript.new()
+	queued_mon.record_frame_time_ms(12.0)
+	root.add_child(queued_mon)
+	overlay.set_monitor(queued_mon)
+	overlay.refresh_now()
+	_check(overlay.get_monitor() == queued_mon, "overlay_freed: rebound to second monitor")
+	queued_mon.queue_free()
+	await process_frame
+	await process_frame
+	overlay.refresh_now()
+	_check(
+		overlay.get_monitor() == null and overlay.get_overlay_text().contains("no monitor bound"),
+		"overlay_freed: queue_free() handled cleanly across frames"
+	)
+
+	overlay.queue_free()
+	await process_frame

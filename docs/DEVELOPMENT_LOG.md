@@ -51,3 +51,59 @@ Chronological engineering log for `NightKnight1104/Elysium-Godot-Toolkit`. Every
 - `godot-4.6.3` & `godot-4.7.2` `perf_monitor_demo.tscn` across headless + Xvfb `gl_compatibility` + Xvfb `forward_plus`: exit `0`, JSON + CSV + 4 PNG screenshots exported and verified via `Pillow` + `NumPy`.
 - `elysium-python -m ruff check`, `ruff format --check`, `mypy`: exit `0` (0 issues).
 - `elysium-python -m pytest -v`: **18 passed, 2 subtests passed** (covering both existing `test_run_probe.py` and `tests/perf_monitor/test_perf_monitor_suite.py`).
+
+---
+
+## 2026-11-29 — Draft PR #4 Revision Round 1 (Independent QA Review Fixes & Overhead Benchmarks)
+
+### 1. Pre-Flight & Independent Review Findings Checked
+
+- **Checked `origin/main` HEAD:** `87a9c2e29c9fa30372de15a4d5f4532e4a15bf68`
+- **Checked Open PRs:** Draft PR [#1](https://github.com/NightKnight1104/Elysium-Godot-Toolkit/pull/1) (`codex/toolkit-diagnostic-validation`), Draft PR [#4](https://github.com/NightKnight1104/Elysium-Godot-Toolkit/pull/4) (`antigravity/toolkit-performance-monitor` @ `a14a825e6043f6c20ce4811cda2d2e22be2b17a1`), and Draft PR [#5](https://github.com/NightKnight1104/Elysium-Godot-Toolkit/pull/5) (`codex/toolkit-upstream-history`, touching only `docs/resource-loader-upstream-history.md`).
+- **Teamboard Coordination:** Logged Revision Round 1 start on AI Teamboard [#2](https://github.com/NightKnight1104/Elysium-Godot-Toolkit/issues/2#issuecomment-7262241335).
+
+### 2. Root-Cause Verification & Implemented Fixes (P1–P3)
+
+1. **P1 — Monotonic Inter-Frame Timing & Four-Domain Telemetry Separation (`perf_monitor.gd`, `perf_exporter.gd`):**
+   - *Empirical finding:* Probing Godot `4.6.3` and `4.7.2` without `--fixed-fps`, with `Engine.time_scale = 0.25`, `OS.delay_usec(10000)` stalls, and `SceneTree.paused = true` confirmed that `_process(delta)` scales by `Engine.time_scale` (`~2.58 ms` instead of `~10.4 ms`) and clamps startup deltas.
+   - *Fix:* Switched live inter-frame timing to `Time.get_ticks_usec()` paired with `Engine.get_process_frames()` (`cur_frame == _last_process_frame + 1`) and `pause_when_tree_paused` (default `true`). The first active `_process` tick anchors `_last_tick_usec` without recording a synthetic sample; `start()`, `stop()`, `reset()`, `_enter_tree()`, `_exit_tree()`, and `SceneTree.paused` transitions cleanly reset the anchor so stopped/paused durations are never recorded as slow frames.
+   - *Schema separation (`schema_version = 2`):* Separated snapshots and CSV exports into four explicit domains: `frame_interval_metrics` (`monotonic_ticks_usec`), `simulation_metrics` (`scene_tree_process_delta`: `engine_time_scale`, `last_simulation_delta_ms`, `cumulative_simulation_time_sec`), `engine_metrics` (`godot_performance_singleton`: `cpu_processing`, `memory`, `objects`, `rendering`), and `gpu_metrics` (`rendering_server_viewport_gpu_timestamp`).
+   - *Regression tests:* Removed `--fixed-fps` from `tools/run_perf_monitor_tests.py` and added `_test_monotonic_timing_time_scale_delay_and_pause()` testing `Engine.time_scale = 0.2`, `12 ms` `OS.delay_usec` stalls, `40 ms` `stop()`/`start()` gaps, and `45 ms` `SceneTree.paused = true` gaps.
+
+2. **P2 — Strict Active Renderer Validation (`test_perf_monitor.gd`, `perf_monitor_demo.gd`, `run_perf_monitor_tests.py`, `test_perf_monitor_suite.py`):**
+   - *Finding:* Previously, if `godot --rendering-method forward_plus` silently fell back to `gl_compatibility` / `opengl3`, exit code `0` and non-empty exports could still be classified as passing.
+   - *Fix:* Added `--expect-renderer=<method>` enforcement in `test_perf_monitor.gd` and `perf_monitor_demo.gd`, plus two-layer verification in `parse_demo_log` / `_validate_exported_files` checking both the `DEMO_OK` backend line and exported JSON `environment.rendering_method` (and rejecting `rendering_driver in ("", "dummy", "opengl3")` when `expected_renderer == "forward_plus"`). Added explicit unit tests in `RunnerLogAnalysisTests` proving fallback and spoofed logs fail.
+
+3. **P2 — Reference-Counted Viewport GPU Measurement Lifecycle (`perf_monitor.gd`):**
+   - *Finding:* Direct `RenderingServer.viewport_set_measure_render_time(rid, ...)` calls per instance left viewport timing active during `stop()`, failed to re-register cleanly across `stop()` -> `start()` or tree re-entry, and allowed one monitor stopping/exiting to disable measurement for another active monitor sharing the same `Viewport`.
+   - *Fix:* Implemented static per-`Viewport`-`RID` reference counting (`_viewport_timing_refcounts`, `_claimed_viewport_rid`, `get_active_viewport_timing_refcount()`) synchronized across `_enter_tree()`, `_ready()`, `start()`, `stop()`, `enable_viewport_gpu_timing`, `_exit_tree()`, and `NOTIFICATION_PREDELETE`. Also marked `gpu_metrics` unavailable (`reason = "monitor_stopped"`) while stopped. Added multi-instance lifecycle regression tests in `_test_viewport_gpu_timing_lifecycle_and_multi_instance()`.
+
+4. **P2 — Forward-Only Epoch Semantics for Slow-Frame Counters (`perf_monitor.gd`, `perf_exporter.gd`):**
+   - *Finding:* Recomputing `_cumulative_slow_counts` from the current ring buffer when `slow_frame_thresholds_ms` changed silently overwrote earlier cumulative history with partial window counts whenever `total_frames_recorded > window_sample_count`.
+   - *Fix:* Defined explicit forward-only epoch semantics: assigning an identical sorted threshold set is a no-op; assigning a distinct threshold set increments `slow_frames.threshold_epoch` and resets `cumulative_counts` and `cumulative_frames_evaluated` to `0` for the new epoch while `window_counts` (`window_frames_evaluated`) immediately reflects the active ring buffer. Added dedicated assertions in `_test_slow_frame_thresholds_and_epochs()`.
+
+5. **P3 — Overlay Freed-Monitor Lifecycle Safety (`perf_overlay.gd`):**
+   - *Finding:* Freeing a bound `ElysiumPerfMonitor` while `ElysiumPerfOverlay` remained in the `SceneTree` left a dangling raw node reference in `_overlay._monitor` and throttled HUD updates via scaled `_process(delta)`.
+   - *Fix:* Stored the target monitor via `WeakRef` (`_monitor_ref`) guarded by `is_instance_valid()` in `set_monitor()`, `get_monitor()`, and `refresh_now()`, switched HUD refresh throttling to `Time.get_ticks_usec()` (immune to `Engine.time_scale = 0.0`), and added `_test_overlay_freed_monitor_safety()` freeing a monitor via both `queue_free()` and `free()` while `ElysiumPerfOverlay` continues processing frames.
+
+### 3. Self-Overhead Benchmark Across Window Sizes (`benchmark_overhead.gd`)
+
+Executed `res://tests/benchmark_overhead.gd` (`20,000` steady-state `record_frame_time_ms` iterations and `500` `get_snapshot()` + `format_snapshot_text()` iterations per window size):
+
+- **`godot-4.6.3`:**
+  - `window = 60`: `record = 1.038 µs`, `get_snapshot = 65.73 µs`, `format_hud = 46.91 µs`, amortized @ 60 FPS / 4 Hz HUD = `8.55 µs/frame`
+  - `window = 300`: `record = 1.032 µs`, `get_snapshot = 144.93 µs`, `format_hud = 46.88 µs`, amortized @ 60 FPS / 4 Hz HUD = `13.82 µs/frame`
+  - `window = 1000`: `record = 1.057 µs`, `get_snapshot = 377.95 µs`, `format_hud = 48.35 µs`, amortized @ 60 FPS / 4 Hz HUD = `29.48 µs/frame`
+  - `window = 3600`: `record = 1.015 µs`, `get_snapshot = 1329.22 µs`, `format_hud = 49.85 µs`, amortized @ 60 FPS / 4 Hz HUD = `92.95 µs/frame`
+- **`godot-4.7.2`:**
+  - `window = 60`: `record = 0.913 µs`, `get_snapshot = 63.76 µs`, `format_hud = 49.22 µs`, amortized @ 60 FPS / 4 Hz HUD = `8.45 µs/frame`
+  - `window = 300`: `record = 0.902 µs`, `get_snapshot = 139.91 µs`, `format_hud = 49.77 µs`, amortized @ 60 FPS / 4 Hz HUD = `13.55 µs/frame`
+  - `window = 1000`: `record = 0.949 µs`, `get_snapshot = 369.00 µs`, `format_hud = 48.54 µs`, amortized @ 60 FPS / 4 Hz HUD = `28.79 µs/frame`
+  - `window = 3600`: `record = 0.917 µs`, `get_snapshot = 1222.92 µs`, `format_hud = 48.72 µs`, amortized @ 60 FPS / 4 Hz HUD = `85.69 µs/frame`
+
+### 4. Executed Revision Round 1 Verification Matrix
+
+- `gdformat --check` & `gdlint` on all 8 `.gd` files under `perf_monitor/`: exit `0` (0 problems).
+- `godot-4.6.3` & `godot-4.7.2` `test_perf_monitor.gd` (unthrottled, without `--fixed-fps`) across **headless** (`--expect-renderer=dummy`), **Xvfb `gl_compatibility`** (`--expect-renderer=gl_compatibility`), and **Xvfb `forward_plus`** (`--expect-renderer=forward_plus`): **162/162 assertions passed** in all 6 engine/renderer runs, exit `0`, zero `ObjectDB` leaks.
+- `elysium-python -m ruff check`, `ruff format --check`, `mypy`: exit `0` (0 issues).
+- `elysium-python -m pytest -v`: **20 passed, 2 subtests passed**.

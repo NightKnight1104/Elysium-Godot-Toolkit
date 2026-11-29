@@ -2,18 +2,17 @@ class_name ElysiumPerfOverlay
 extends CanvasLayer
 ## Optional, non-interactive debug HUD for ElysiumPerfMonitor.
 ##
-## Refreshes text at a configurable interval (default 4 Hz) rather than every
-## frame to minimize UI formatting and layout overhead.
-
-const MonitorScript = preload("res://addons/elysium_perf_monitor/perf_monitor.gd")
+## Uses a `WeakRef` + `is_instance_valid()` guard so freeing a bound monitor
+## never causes dangling-object errors, and throttles HUD text refreshes via
+## `Time.get_ticks_usec()` so `Engine.time_scale = 0` never stalls UI updates.
 
 @export var monitor_path: NodePath = NodePath("")
 @export_range(0.05, 5.0, 0.05) var refresh_interval_sec: float = 0.25
 
-var _monitor: Node = null
+var _monitor_ref: WeakRef = null
 var _panel: PanelContainer = null
 var _label: Label = null
-var _elapsed_since_refresh: float = 0.0
+var _last_refresh_usec: int = -1
 
 
 func _init() -> void:
@@ -22,34 +21,44 @@ func _init() -> void:
 
 func _ready() -> void:
 	_build_ui()
-	if _monitor == null and not monitor_path.is_empty():
+	if get_monitor() == null and not monitor_path.is_empty():
 		var candidate: Node = get_node_or_null(monitor_path)
-		if candidate != null:
+		if candidate != null and is_instance_valid(candidate):
 			set_monitor(candidate)
 	refresh_now()
 
 
 func _exit_tree() -> void:
-	_monitor = null
+	_monitor_ref = null
 
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	if not visible:
 		return
-	_elapsed_since_refresh += delta
-	if _elapsed_since_refresh >= refresh_interval_sec:
-		_elapsed_since_refresh = 0.0
+	var now_usec: int = Time.get_ticks_usec()
+	var interval_usec: int = maxi(int(refresh_interval_sec * 1000000.0), 1000)
+	if _last_refresh_usec < 0 or (now_usec - _last_refresh_usec) >= interval_usec:
+		_last_refresh_usec = now_usec
 		refresh_now()
 
 
-func set_monitor(monitor_node: Node) -> void:
-	_monitor = monitor_node
+func set_monitor(monitor_node: Variant) -> void:
+	if monitor_node != null and is_instance_valid(monitor_node) and monitor_node is Node:
+		_monitor_ref = weakref(monitor_node)
+	else:
+		_monitor_ref = null
 	if is_inside_tree():
 		refresh_now()
 
 
 func get_monitor() -> Node:
-	return _monitor
+	if _monitor_ref == null:
+		return null
+	var target: Variant = _monitor_ref.get_ref()
+	if target == null or not is_instance_valid(target):
+		_monitor_ref = null
+		return null
+	return target as Node
 
 
 func get_overlay_text() -> String:
@@ -59,12 +68,14 @@ func get_overlay_text() -> String:
 func refresh_now() -> void:
 	if _label == null:
 		return
-	if _monitor == null or not _monitor.has_method("get_snapshot"):
+	var monitor: Node = get_monitor()
+	if monitor == null or not monitor.has_method("get_snapshot"):
 		_label.text = "Elysium Perf Monitor\nStatus: no monitor bound"
 		return
 
-	var snap: Dictionary = _monitor.get_snapshot()
+	var snap: Dictionary = monitor.get_snapshot()
 	_label.text = format_snapshot_text(snap)
+	_last_refresh_usec = Time.get_ticks_usec()
 
 
 static func format_snapshot_text(snap: Dictionary) -> String:
@@ -73,9 +84,11 @@ static func format_snapshot_text(snap: Dictionary) -> String:
 
 	var state: Dictionary = snap.get("monitor_state", {})
 	var env: Dictionary = snap.get("environment", {})
-	var cpu: Dictionary = snap.get("cpu_frame_metrics", {})
+	var interval: Dictionary = snap.get("frame_interval_metrics", {})
+	var sim: Dictionary = snap.get("simulation_metrics", {})
 	var slow: Dictionary = snap.get("slow_frames", {})
 	var eng: Dictionary = snap.get("engine_metrics", {})
+	var cpu_proc: Dictionary = eng.get("cpu_processing", {})
 	var mem: Dictionary = eng.get("memory", {})
 	var rnd: Dictionary = eng.get("rendering", {})
 	var gpu: Dictionary = snap.get("gpu_metrics", {})
@@ -94,26 +107,15 @@ static func format_snapshot_text(snap: Dictionary) -> String:
 		)
 	)
 
-	if bool(cpu.get("has_samples", false)):
-		lines.append(
-			(
-				"CPU FPS (measured): %s cur | %s avg"
-				% [
-					_fmt_num(cpu.get("current_fps"), "%.1f"),
-					_fmt_num(cpu.get("average_fps"), "%.1f")
-				]
-			)
-		)
+	if bool(interval.get("has_samples", false)):
 		(
 			lines
 			. append(
 				(
-					"CPU Frame (ms): %s cur | %s avg | %s..%s"
+					"Wall FPS (monotonic): %s cur | %s avg"
 					% [
-						_fmt_num(cpu.get("current_frame_time_ms"), "%.2f"),
-						_fmt_num(cpu.get("average_frame_time_ms"), "%.2f"),
-						_fmt_num(cpu.get("min_frame_time_ms"), "%.2f"),
-						_fmt_num(cpu.get("max_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("current_fps"), "%.1f"),
+						_fmt_num(interval.get("average_fps"), "%.1f"),
 					]
 				)
 			)
@@ -122,17 +124,45 @@ static func format_snapshot_text(snap: Dictionary) -> String:
 			lines
 			. append(
 				(
-					"CPU Percentiles (ms): P50 %s | P95 %s | P99 %s"
+					"Wall Frame (ms): %s cur | %s avg | %s..%s"
 					% [
-						_fmt_num(cpu.get("p50_frame_time_ms"), "%.2f"),
-						_fmt_num(cpu.get("p95_frame_time_ms"), "%.2f"),
-						_fmt_num(cpu.get("p99_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("current_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("average_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("min_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("max_frame_time_ms"), "%.2f"),
+					]
+				)
+			)
+		)
+		(
+			lines
+			. append(
+				(
+					"Wall Percentiles (ms): P50 %s | P95 %s | P99 %s"
+					% [
+						_fmt_num(interval.get("p50_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("p95_frame_time_ms"), "%.2f"),
+						_fmt_num(interval.get("p99_frame_time_ms"), "%.2f"),
 					]
 				)
 			)
 		)
 	else:
-		lines.append("CPU Frame (measured): no samples recorded")
+		lines.append("Wall Frame (monotonic): no samples recorded")
+
+	(
+		lines
+		. append(
+			(
+				"Sim Delta: %s ms (scale %.2fx) | CPU Step: %s ms"
+				% [
+					_fmt_num(sim.get("last_simulation_delta_ms"), "%.2f"),
+					float(sim.get("engine_time_scale", 1.0)),
+					_fmt_num(cpu_proc.get("process_step_ms"), "%.2f"),
+				]
+			)
+		)
+	)
 
 	var thresholds: Array = slow.get("thresholds_ms", [])
 	var win_counts: Array = slow.get("window_counts", [])
