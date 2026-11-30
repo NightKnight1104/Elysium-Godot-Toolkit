@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://addons/elysium_pbr_materials/pbr_cli_entry.gd" id="1_entry"]
+
+[node name="PbrCliEntry" type="Node"]
+script = ExtResource("1_entry")
