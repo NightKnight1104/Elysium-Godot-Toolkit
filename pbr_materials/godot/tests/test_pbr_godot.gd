@@ -95,12 +95,21 @@ func _test_standard_and_orm_tres_roundtrip() -> void:
 	var std_spec: Dictionary = {
 		"material_name": "synth_std",
 		"material_type": "StandardMaterial3D",
-		"textures": {"albedo": "alb.png", "orm": "orm.png", "normal": "nrm.png"},
+		"textures":
+		{"albedo": "alb.png", "orm": "orm.png", "normal": "nrm.png", "emission": "hgt.png"},
 		"parameters": {"transparency_mode": "alpha_scissor", "alpha_scissor_threshold": 0.4},
 	}
 	var res_std: Dictionary = BuilderScript.build_material_from_spec(std_spec, work_dir)
 	_check(bool(res_std["ok"]), "StandardMaterial3D built cleanly")
 	var std_mat: StandardMaterial3D = res_std["material"]
+	_check(
+		(
+			std_mat.emission_enabled
+			and std_mat.emission_operator == BaseMaterial3D.EMISSION_OP_MULTIPLY
+			and std_mat.emission == Color(1.0, 1.0, 1.0, 1.0)
+		),
+		"emission map is multiplied by white (texture * energy), not added to it"
+	)
 	_check(
 		(
 			std_mat.ao_texture_channel == BaseMaterial3D.TEXTURE_CHANNEL_RED

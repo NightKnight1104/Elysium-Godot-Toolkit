@@ -207,7 +207,10 @@ static func _assign_detail_textures(
 		if e_tex == null:
 			return "Failed to load emission texture: " + str(textures["emission"])
 		mat.emission_enabled = true
+		# Godot's default EMISSION_OP_ADD computes (emission + texture) * energy, so a white
+		# emission color would make the whole surface glow. MULTIPLY yields texture * energy.
 		mat.emission = Color(1.0, 1.0, 1.0, 1.0)
+		mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 		mat.emission_texture = e_tex
 
 	if textures.has("height"):
