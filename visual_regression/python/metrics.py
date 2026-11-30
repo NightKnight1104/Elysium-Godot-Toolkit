@@ -24,6 +24,9 @@ from PIL import Image, UnidentifiedImageError
 
 DATA_RANGE: float = 255.0
 MAX_IMAGE_PIXELS: int = 64_000_000  # ~64 MP upper safety bound (~256 MB RGBA)
+# Default peak-memory budget for one comparison (decoded arrays, diffs, float64 SSIM
+# planes). Comparisons whose estimate exceeds it are rejected *before* allocation.
+DEFAULT_MAX_COMPARISON_BYTES: int = 4 * 1024**3
 SSIM_WINDOW_SIZE: int = 11
 SSIM_SIGMA: float = 1.5
 SSIM_C1: float = (0.01 * DATA_RANGE) ** 2  # 6.5025
@@ -345,6 +348,7 @@ class ComparisonConfig:
     compute_ssim: bool = True
     force_rgba: bool = False
     min_active_pixel_ratio: float = 1e-6
+    max_comparison_bytes: int = DEFAULT_MAX_COMPARISON_BYTES
 
     @classmethod
     def from_dict(
@@ -378,6 +382,14 @@ class ComparisonConfig:
                 "invalid_threshold",
                 f"min_active_pixel_ratio must lie in (0.0, 1.0], got {min_ratio}.",
             )
+        budget = strict_int(
+            data.get("max_comparison_bytes", DEFAULT_MAX_COMPARISON_BYTES),
+            "max_comparison_bytes",
+        )
+        if budget <= 0:
+            raise ImageComparisonError(
+                "invalid_threshold", "max_comparison_bytes must be a positive integer."
+            )
         return cls(
             thresholds=thresholds,
             include_rois=include_rois,
@@ -387,6 +399,7 @@ class ComparisonConfig:
             compute_ssim=strict_bool(data.get("compute_ssim", True), "compute_ssim"),
             force_rgba=strict_bool(data.get("force_rgba", False), "force_rgba"),
             min_active_pixel_ratio=min_ratio,
+            max_comparison_bytes=budget,
         )
 
 
@@ -498,6 +511,65 @@ class ComparisonMetrics:
         }
 
 
+def estimate_comparison_peak_bytes(
+    width: int, height: int, channels: int, compute_ssim: bool
+) -> int:
+    """Conservative estimate of the peak working set of one comparison in bytes.
+
+    Per pixel and channel: two decoded uint8 inputs plus harmonized copies (4 B), int16
+    casts and absolute diff (6 B), uint8 diff (1 B), float64 active diffs and squares
+    (16 B). Per pixel: masks and tolerance map (~6 B). SSIM processes one channel at a
+    time but keeps about twelve float64 planes alive (~96 B per pixel).
+    """
+    pixels = max(0, width) * max(0, height)
+    per_pixel = channels * 27 + 6 + (96 if compute_ssim else 0)
+    return pixels * per_pixel
+
+
+def enforce_comparison_budget(
+    width: int, height: int, channels: int, config: ComparisonConfig
+) -> None:
+    estimate = estimate_comparison_peak_bytes(
+        width, height, channels, config.compute_ssim
+    )
+    if estimate > config.max_comparison_bytes:
+        raise ImageComparisonError(
+            "memory_budget_exceeded",
+            f"Comparing {width}x{height}x{channels} needs about {estimate / 2**20:.0f} MiB, "
+            f"above the budget of {config.max_comparison_bytes / 2**20:.0f} MiB. "
+            "Raise max_comparison_bytes explicitly or disable SSIM for this comparison.",
+        )
+
+
+def probe_image_header(path: Path) -> tuple[int, int, int]:
+    """Return `(width, height, channels)` from the image header without decoding pixels."""
+    if not path.exists():
+        raise ImageComparisonError(
+            "missing_file", f"Image file does not exist: {path.name}"
+        )
+    if not path.is_file():
+        raise ImageComparisonError(
+            "invalid_file", f"Path is not a regular file: {path.name}"
+        )
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with Image.open(path) as img:
+            width, height = img.size
+            channels = 4 if _image_has_transparency(img) else 3
+    except Image.DecompressionBombError as exc:
+        raise ImageComparisonError("excessive_dimensions", str(exc)) from exc
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
+        raise ImageComparisonError(
+            "corrupted_image", f"Failed to decode image '{path.name}': {exc}"
+        ) from exc
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        raise ImageComparisonError(
+            "excessive_dimensions",
+            f"Image dimensions {width}x{height} exceed safety limit ({MAX_IMAGE_PIXELS} px).",
+        )
+    return width, height, channels
+
+
 def _image_has_transparency(img: Image.Image) -> bool:
     return img.mode in ("RGBA", "LA", "PA", "RGBa", "La") or (
         "transparency" in img.info
@@ -518,13 +590,14 @@ def load_image_array(path: Path) -> tuple[NDArray[np.uint8], bool]:
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     try:
         with Image.open(path) as img:
-            img.load()
             width, height = img.size
+            # Check the header size *before* decoding pixel data.
             if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
                 raise ImageComparisonError(
                     "excessive_dimensions",
                     f"Image dimensions {width}x{height} exceed safety limit ({MAX_IMAGE_PIXELS} px).",
                 )
+            img.load()
             has_alpha = _image_has_transparency(img)
             target_mode = "RGBA" if has_alpha else "RGB"
             converted = img.convert(target_mode)
@@ -770,6 +843,7 @@ def compare_image_arrays(
         ref_arr, cand_arr, has_alpha, cfg.force_rgba
     )
     height, width, channels = ref_eval.shape
+    enforce_comparison_budget(width, height, channels, cfg)
     active_mask, tol_map, mask_summary = build_masks_and_tolerances(width, height, cfg)
 
     abs_diff_i16 = np.abs(ref_eval.astype(np.int16) - cand_eval.astype(np.int16))
@@ -945,6 +1019,17 @@ def compare_image_files(
     NDArray[np.bool_],
 ]:
     """Load and compare two image files, returning metrics and arrays for visualization."""
+    cfg = config or ComparisonConfig()
+    ref_w, ref_h, ref_c = probe_image_header(reference_path)
+    cand_w, cand_h, cand_c = probe_image_header(candidate_path)
+    if (ref_w, ref_h) != (cand_w, cand_h):
+        raise ImageComparisonError(
+            "dimension_mismatch",
+            f"Reference resolution {ref_w}x{ref_h} does not match candidate resolution "
+            f"{cand_w}x{cand_h}. Automatic scaling is prohibited.",
+        )
+    channels = 4 if cfg.force_rgba else max(ref_c, cand_c)
+    enforce_comparison_budget(ref_w, ref_h, channels, cfg)
     ref_arr, ref_alpha = load_image_array(reference_path)
     cand_arr, cand_alpha = load_image_array(candidate_path)
     has_alpha = ref_alpha or cand_alpha

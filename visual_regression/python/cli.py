@@ -173,6 +173,7 @@ def _build_comparison_config_from_args(
         compute_ssim=compute_ssim,
         force_rgba=base_cfg.force_rgba or bool(getattr(args, "force_rgba", False)),
         min_active_pixel_ratio=base_cfg.min_active_pixel_ratio,
+        max_comparison_bytes=base_cfg.max_comparison_bytes,
     )
 
 

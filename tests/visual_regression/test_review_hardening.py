@@ -8,8 +8,10 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 from visual_regression.python.cli import EXIT_ERROR
 from visual_regression.python.cli import main as cli_main
@@ -20,6 +22,8 @@ from visual_regression.python.metrics import (
     RectRegion,
     RegionTolerance,
     compare_image_arrays,
+    compare_image_files,
+    estimate_comparison_peak_bytes,
     strict_json_loads,
 )
 
@@ -231,6 +235,54 @@ class SsimMaskConsistencyTests(unittest.TestCase):
         self.assertIsNone(metrics.ssim)
         self.assertEqual(metrics.ssim_reason, "no_fully_active_11x11_window")
         self.assertFalse(metrics.passed)
+
+
+class MemoryBudgetTests(unittest.TestCase):
+    """Oversized comparisons are rejected before the large float64 allocations."""
+
+    def test_budget_rejects_before_decoding_large_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img = Image.new("RGB", (2048, 2048), (10, 20, 30))
+            img.save(root / "a.png")
+            img.save(root / "b.png")
+            cfg = ComparisonConfig(max_comparison_bytes=64 * 1024**2)
+            with (
+                mock.patch(
+                    "visual_regression.python.metrics.load_image_array"
+                ) as loader,
+                self.assertRaises(ImageComparisonError) as ctx,
+            ):
+                compare_image_files(root / "a.png", root / "b.png", cfg)
+            self.assertEqual(ctx.exception.code, "memory_budget_exceeded")
+            loader.assert_not_called()
+
+    def test_budget_applies_to_array_api_and_ssim_toggle(self) -> None:
+        arr = np.zeros((512, 512, 3), dtype=np.uint8)
+        est_ssim = estimate_comparison_peak_bytes(512, 512, 3, True)
+        est_plain = estimate_comparison_peak_bytes(512, 512, 3, False)
+        self.assertGreater(est_ssim, est_plain)
+        tight = ComparisonConfig(max_comparison_bytes=est_plain + 1)
+        with self.assertRaises(ImageComparisonError):
+            compare_image_arrays(arr, arr, tight)
+        metrics, *_ = compare_image_arrays(
+            arr,
+            arr,
+            ComparisonConfig(max_comparison_bytes=est_plain + 1, compute_ssim=False),
+        )
+        self.assertTrue(metrics.passed)
+
+    def test_default_budget_covers_largest_capture_viewport(self) -> None:
+        # vr_capture_rig.gd clamps viewports to 4096x4096; RGBA + SSIM must still fit.
+        self.assertLessEqual(
+            estimate_comparison_peak_bytes(4096, 4096, 4, True),
+            ComparisonConfig().max_comparison_bytes,
+        )
+
+    def test_budget_value_is_validated(self) -> None:
+        for bad in (0, -1, 1.5, True, "1"):
+            with self.assertRaises(ImageComparisonError, msg=repr(bad)):
+                ComparisonConfig.from_dict({"max_comparison_bytes": bad})
 
 
 if __name__ == "__main__":
