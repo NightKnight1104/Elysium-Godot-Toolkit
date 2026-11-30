@@ -40,6 +40,7 @@ func _run_all() -> void:
 	await _test_monotonic_timing_time_scale_delay_and_pause()
 	await _test_viewport_gpu_timing_lifecycle_and_multi_instance()
 	await _test_viewport_timings_never_report_placeholder_zero()
+	await _test_pause_flag_effective_with_default_process_mode()
 	await _test_overlay_freed_monitor_safety()
 
 	Engine.time_scale = 1.0
@@ -653,6 +654,35 @@ func _test_viewport_timings_never_report_placeholder_zero() -> void:
 		if method == "gl_compatibility":
 			_check(cpu_ms == null, "vp_zero: gl_compatibility viewport cpu time is null")
 	mon.free()
+
+
+func _test_pause_flag_effective_with_default_process_mode() -> void:
+	# Review regression (PR #4): with the default process mode, Godot skipped
+	# `_process` while paused, so pause_when_tree_paused = false recorded nothing.
+	var keep: Node = MonitorScript.new()
+	keep.pause_when_tree_paused = false
+	var skip: Node = MonitorScript.new()
+	root.add_child(keep)
+	root.add_child(skip)
+	_check(keep.process_mode == Node.PROCESS_MODE_ALWAYS, "pause flag: default ALWAYS")
+	await process_frame
+	await process_frame
+	var keep_before: int = keep.get_total_frames_recorded()
+	var skip_before: int = skip.get_total_frames_recorded()
+	paused = true
+	for _i in range(6):
+		await process_frame
+	paused = false
+	_check(
+		keep.get_total_frames_recorded() - keep_before >= 4,
+		"pause flag: false keeps recording while the tree is paused"
+	)
+	_check(
+		skip.get_total_frames_recorded() == skip_before,
+		"pause flag: true records nothing while the tree is paused"
+	)
+	keep.free()
+	skip.free()
 
 
 func _test_overlay_freed_monitor_safety() -> void:

@@ -49,6 +49,10 @@ static var _viewport_timing_refcounts: Dictionary = {}
 static var _viewport_timing_enabled_frame: Dictionary = {}
 
 @export var autostart: bool = true
+## When true, intervals spanning a SceneTree pause are discarded. When false,
+## frames keep being recorded while the tree is paused. The monitor defaults to
+## PROCESS_MODE_ALWAYS so this flag decides; with an inherited/pausable process
+## mode Godot would skip `_process` during pauses and the flag had no effect.
 @export var pause_when_tree_paused: bool = true
 
 @export_range(1, 360000, 1) var window_size: int = DEFAULT_WINDOW_SIZE:
@@ -88,6 +92,8 @@ var _claimed_viewport_rid: RID = RID()
 
 func _init() -> void:
 	_apply_thresholds(PackedFloat64Array(DEFAULT_SLOW_THRESHOLDS_MS), false)
+	# Pause handling is explicit via pause_when_tree_paused (scene files may override).
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_process(false)
 
 
