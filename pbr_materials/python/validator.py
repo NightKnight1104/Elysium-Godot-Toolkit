@@ -90,7 +90,10 @@ def _build_godot_import_recommendation(
             "compress_normal_map": False,
             "mipmaps_generate": True,
             "alpha_used": has_alpha and slot == PbrMapSlot.ALBEDO,
-            "godot_import_hint": "Keep sRGB enabled (Repeat=Enabled, Mipmaps=Enabled).",
+            "godot_import_hint": (
+                "Default import (Mipmaps=Enabled). Godot 4 has no sRGB import toggle: "
+                "the material samples albedo/emission with source_color (sRGB decode)."
+            ),
         }
     if policy == ColorSpacePolicy.TANGENT_NORMAL:
         return {
@@ -99,8 +102,8 @@ def _build_godot_import_recommendation(
             "mipmaps_generate": True,
             "alpha_used": False,
             "godot_import_hint": (
-                "Disable sRGB; enable Normal Map compression (RGTC/BC5 on Forward+, EAC_RG11 "
-                "on Compatibility/Mobile); ensure OpenGL +Y orientation."
+                "Set compress/normal_map=Enable (RGTC/BC5 on desktop, EAC_RG11 on mobile "
+                "targets); keep OpenGL +Y (or process/normal_map_invert_y for DirectX)."
             ),
         }
     return {
@@ -109,8 +112,8 @@ def _build_godot_import_recommendation(
         "mipmaps_generate": True,
         "alpha_used": False,
         "godot_import_hint": (
-            "Disable sRGB (linear data required so gamma curve does not distort roughness, "
-            "metallic, AO, height, or opacity values)."
+            "Default import is linear: Godot 4 samples these maps without sRGB decode. "
+            "Do not edit them as colour images (e.g. gamma-converting exports)."
         ),
     }
 

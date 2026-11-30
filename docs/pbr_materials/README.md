@@ -70,5 +70,5 @@ elysium-python tools/run_pbr_materials.py prepare \
 ## 3. Integrating into an External Godot 4 Project
 
 1. Copy the prepared output folder (`textures/*.png`, `<material>.tres`, and `provenance.json`) into the matching directory inside your Godot 4 project (for example `res://assets/materials/oak_planks/`, matching `--godot-res-prefix`).
-2. Open the project in Godot `4.6.3+` / `4.7.2+` (or run `godot --headless --editor --import`) and ensure Godot's texture import presets match `pbr_report.json`'s `godot_import_recommendations` (`sRGB` enabled only for Albedo/Emission; `Linear` for ORM/Roughness/Metallic/AO/Height; `Normal Map` compression enabled for `_nor_gl.png`).
+2. Open the project in Godot `4.6.3+` / `4.7.2+` (or run `godot --headless --editor --import`) and follow `pbr_report.json`'s `godot_import_recommendations`: default import settings for all maps (Godot 4 decodes sRGB only where the material samples `albedo`/`emission`), and `compress/normal_map = Enable` for `_nor_gl.png`.
 3. Optional: Copy `pbr_materials/godot/addons/elysium_pbr_materials/` into your project's `res://addons/elysium_pbr_materials/` to invoke `ElysiumPbrMaterialBuilder.build_material_from_spec()` directly at runtime or from editor scripts.

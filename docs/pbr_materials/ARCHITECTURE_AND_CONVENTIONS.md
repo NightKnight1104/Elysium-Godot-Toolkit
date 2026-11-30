@@ -79,14 +79,14 @@ When optional maps are absent during `pack_channels_to_image()`, documented neut
 
 ## 4. Godot 4 Import Requirements & Renderer Differences (`gl_compatibility` vs. `forward_plus`)
 
-1. **Texture Color-Space Import Settings:**
-   - `albedo` and `emission` textures **must** use `sRGB` color conversion so hardware samplers linearize display-encoded texels before PBR lighting.
-   - `orm`, `roughness`, `metallic`, `ao`, `height`, and `opacity` maps **must** keep `sRGB = Disabled (Linear)`. Importing roughness or metallic as `sRGB` applies a ~`2.2` gamma curve ($0.5^{2.2} \approx 0.218$), making mid-roughness materials appear unnaturally glossy!
-   - `normal` maps **must** use OpenGL `+Y` convention and `Normal Map = Enable` (`RGTC/BC5` on Desktop `forward_plus`, `EAC_RG11` on `gl_compatibility`/Mobile).
+1. **Texture Color-Space Import Settings (Godot 4):**
+   - Godot 4 has **no per-texture sRGB import toggle** (that was Godot 3). Colour decoding is a property of the material sampler: `BaseMaterial3D` samples `albedo` and `emission` with the `source_color` hint (sRGB to linear), and every other map without it.
+   - `orm`, `roughness`, `metallic`, `ao`, `height`, and `opacity` are therefore read as linear data with the default import settings. Do not gamma-convert them when exporting from a painting tool ($0.5^{2.2} \approx 0.218$ would make mid-roughness surfaces look glossy).
+   - `normal` maps **must** use OpenGL `+Y` convention (or `process/normal_map_invert_y`) and should use `compress/normal_map = Enable` (`RGTC/BC5` on desktop, `EAC_RG11` on mobile export targets).
 2. **`gl_compatibility` vs. `forward_plus` Material Differences (Verified on Godot `4.6.3` & `4.7.2`):**
    - **Height Mapping (`heightmap_enabled`):** Active parallax/height relief is supported in `forward_plus` (and `mobile`). Under `gl_compatibility`, Godot loads `.tres` materials with `heightmap_enabled = true` cleanly without errors, while rendering standard normal-mapped shading without deep parallax raymarching.
    - **Reflections & Tonemapping:** `forward_plus` evaluates multi-roughness GGX sky radiance mips and Vulkan HDR tonemapping, whereas `gl_compatibility` uses OpenGL ES 3 specular approximations.
-   - **GPU Block Compression:** Desktop `forward_plus` prefers `BPTC` (`BC7`) + `RGTC` (`BC5`/`BC4`); `gl_compatibility` and Mobile targets use `ETC2` / `EAC` or `ASTC`.
+   - **GPU Block Compression:** chosen per export platform, not per renderer: desktop targets use `S3TC`/`BPTC` (`BC1`-`BC7`) and `RGTC` (`BC4`/`BC5`); mobile targets use `ETC2`/`EAC` or `ASTC`.
 
 ---
 
