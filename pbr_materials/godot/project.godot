@@ -1,0 +1,9 @@
+config_version=5
+
+[application]
+config/name="Elysium PBR Material Toolkit Demo"
+run/main_scene="res://scenes/pbr_preview_studio.tscn"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

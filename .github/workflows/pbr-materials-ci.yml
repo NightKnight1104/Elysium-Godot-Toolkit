@@ -1,0 +1,91 @@
+name: PBR Material Toolkit CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-pbr-materials:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Provision verified toolkit environment (Godot 4.6.3, 4.7.2, QA tools, Xvfb/Lavapipe)
+        shell: bash
+        run: bash tools/setup_environment.sh
+
+      - name: Static analysis and linters
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck tools/setup_environment.sh
+          actionlint
+          YAML_RULES="document-start: disable, line-length: {max: 120}, truthy: {check-keys: false}"
+          yamllint -d "{extends: default, rules: {$YAML_RULES}}" \
+            .github/workflows/pbr-materials-ci.yml
+          markdownlint-cli2 --config docs/pbr_materials/.markdownlint-cli2.jsonc \
+            "pbr_materials/**/*.md" "docs/pbr_materials/**/*.md"
+          gdformat --check \
+            pbr_materials/godot/addons/elysium_pbr_materials/*.gd \
+            pbr_materials/godot/scenes/*.gd \
+            pbr_materials/godot/tests/*.gd
+          gdlint \
+            pbr_materials/godot/addons/elysium_pbr_materials/*.gd \
+            pbr_materials/godot/scenes/*.gd \
+            pbr_materials/godot/tests/*.gd
+          elysium-python -m ruff check \
+            pbr_materials tools/run_pbr_materials.py tests/pbr_materials
+          elysium-python -m ruff format --check \
+            pbr_materials tools/run_pbr_materials.py tests/pbr_materials
+          elysium-python -m mypy --strict \
+            pbr_materials tools/run_pbr_materials.py tests/pbr_materials
+
+      - name: Run Python unit tests and 2x2 Godot (4.6.3 & 4.7.2 x Compatibility & Forward+) suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. elysium-python -m pytest -v
+
+      - name: Build sample Godot .tres materials, previews, and JSON/HTML reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/pbr-materials
+          elysium-python pbr_materials/examples/generate_synthetic_examples.py \
+            --output evidence/pbr-materials/raw_examples
+          elysium-python tools/run_pbr_materials.py prepare \
+            --manifest evidence/pbr-materials/raw_examples/brushed_steel/manifest.json \
+            --godot godot-4.7.2 \
+            --godot-res-prefix res://materials/brushed_steel \
+            --render-preview \
+            --renderer gl_compatibility \
+            --xvfb \
+            --output evidence/pbr-materials/prepared_brushed_steel
+          elysium-python tools/run_pbr_materials.py prepare \
+            --manifest evidence/pbr-materials/raw_examples/etched_copper_glass/manifest.json \
+            --godot godot-4.7.2 \
+            --godot-res-prefix res://materials/etched_copper_glass \
+            --render-preview \
+            --renderer gl_compatibility \
+            --xvfb \
+            --output evidence/pbr-materials/prepared_etched_copper_glass
+
+      - name: Upload PBR Material .tres resources, previews, and reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: pbr-material-artifacts
+          path: |
+            evidence/pbr-materials/prepared_brushed_steel/
+            evidence/pbr-materials/prepared_etched_copper_glass/
+          if-no-files-found: warn
+          retention-days: 7
