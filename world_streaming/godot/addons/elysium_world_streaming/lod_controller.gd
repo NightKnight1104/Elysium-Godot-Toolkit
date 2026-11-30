@@ -46,10 +46,13 @@ func register_lod_group(
 ) -> void:
 	if group_id.is_empty():
 		return
+	var safe_nodes := []
+	for nd in lod_nodes:
+		safe_nodes.append(nd)
 	_groups[group_id] = {
 		"group_id": group_id,
 		"world_pos": world_pos,
-		"lod_nodes": lod_nodes,
+		"lod_nodes": safe_nodes,
 		"impostor_node": impostor_node,
 		"world_height": maxf(world_height, 0.1),
 		"current_level": 0,
@@ -181,9 +184,8 @@ func _apply_visibility(grp: Dictionary) -> void:
 	var lvl := int(grp["current_level"])
 	var nodes: Array = grp["lod_nodes"]
 	for i in range(nodes.size()):
-		var n: Variant = nodes[i]
-		if n is Node3D and is_instance_valid(n):
-			(n as Node3D).visible = (rep == Representation.MESH_LOD and i == lvl)
+		if is_instance_valid(nodes[i]) and nodes[i] is Node3D:
+			(nodes[i] as Node3D).visible = (rep == Representation.MESH_LOD and i == lvl)
 	var imp: Variant = grp["impostor_node"]
-	if imp is Node3D and is_instance_valid(imp):
+	if is_instance_valid(imp) and imp is Node3D:
 		(imp as Node3D).visible = (rep == Representation.IMPOSTOR)

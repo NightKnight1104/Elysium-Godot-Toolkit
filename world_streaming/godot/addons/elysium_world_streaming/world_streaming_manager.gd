@@ -207,15 +207,15 @@ func shutdown_streaming() -> void:
 		var rec := lifecycle.get_record(cid)
 		if rec.is_empty():
 			continue
+		multimesh_instancer.release_chunk_batches(cid)
+		lod_controller.unregister_prefix(cid + "::")
 		var inst: Variant = rec.get("instance_node", null)
-		if inst is Node3D and is_instance_valid(inst):
+		if is_instance_valid(inst) and inst is Node3D:
 			state_store.capture_from_chunk_node(cid, inst as Node)
 			var nd := inst as Node3D
 			if nd.get_parent() != null:
 				nd.get_parent().remove_child(nd)
 			nd.free()
-		multimesh_instancer.release_chunk_batches(cid)
-		lod_controller.unregister_prefix(cid + "::")
 		var rpath := str(rec.get("resource_path", ""))
 		if not rpath.is_empty():
 			resource_cache.release_owner(rpath, cid, Time.get_ticks_msec())
@@ -435,8 +435,10 @@ func _execute_single_release(cid: String) -> void:
 	if rec.is_empty():
 		return
 	var t0 := Time.get_ticks_usec()
+	multimesh_instancer.release_chunk_batches(cid)
+	lod_controller.unregister_prefix(cid + "::")
 	var inst: Variant = rec.get("instance_node", null)
-	if inst is Node3D and is_instance_valid(inst):
+	if is_instance_valid(inst) and inst is Node3D:
 		state_store.capture_from_chunk_node(cid, inst as Node)
 		var nd := inst as Node3D
 		if nd.get_parent() != null:
@@ -444,8 +446,6 @@ func _execute_single_release(cid: String) -> void:
 		nd.free()
 		_active_chunk_count = maxi(_active_chunk_count - 1, 0)
 		chunk_deactivated.emit(cid, rec["coords"] as Vector3i)
-	multimesh_instancer.release_chunk_batches(cid)
-	lod_controller.unregister_prefix(cid + "::")
 	var rpath := str(rec.get("resource_path", ""))
 	if not rpath.is_empty():
 		resource_cache.release_owner(rpath, cid, Time.get_ticks_msec())

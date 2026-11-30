@@ -47,7 +47,7 @@ func build_chunk_batches(
 			)
 		)
 
-	var created_nodes: Array[MultiMeshInstance3D] = []
+	var created_nodes := []
 	var chunk_inst_total := 0
 	var sorted_keys := grouped.keys()
 	sorted_keys.sort()
@@ -101,14 +101,15 @@ func release_chunk_batches(chunk_id: String) -> int:
 	var rec: Dictionary = _batches_by_chunk[chunk_id]
 	var cnt := int(rec["instance_count"])
 	var nodes: Array = rec["nodes"]
-	for n in nodes:
-		if n is Node3D and is_instance_valid(n):
-			var nd := n as Node3D
-			if nd.get_parent() != null:
-				nd.get_parent().remove_child(nd)
-			nd.free()
 	_batches_by_chunk.erase(chunk_id)
 	_total_batched_instances = maxi(_total_batched_instances - cnt, 0)
+	for i in range(nodes.size()):
+		if is_instance_valid(nodes[i]):
+			var nd := nodes[i] as Node3D
+			if nd != null:
+				if nd.get_parent() != null:
+					nd.get_parent().remove_child(nd)
+				nd.free()
 	return cnt
 
 
