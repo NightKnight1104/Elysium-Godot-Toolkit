@@ -12,6 +12,7 @@ Color space & representation:
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,70 @@ SSIM_WINDOW_SIZE: int = 11
 SSIM_SIGMA: float = 1.5
 SSIM_C1: float = (0.01 * DATA_RANGE) ** 2  # 6.5025
 SSIM_C2: float = (0.03 * DATA_RANGE) ** 2  # 58.5225
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant '{token}' is not permitted.")
+
+
+def strict_json_loads(text: str) -> Any:
+    """Parse RFC 8259 JSON, rejecting the non-standard NaN/Infinity/-Infinity tokens."""
+    return json.loads(text, parse_constant=_reject_json_constant)
+
+
+def _cfg_error(name: str, expected: str, value: Any) -> ImageComparisonError:
+    return ImageComparisonError(
+        "invalid_threshold",
+        f"'{name}' must be {expected}, got {type(value).__name__} {value!r}.",
+    )
+
+
+def strict_int(value: Any, name: str) -> int:
+    """Return `value` if it is a real integer (bools and floats are rejected)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _cfg_error(name, "an integer", value)
+    return value
+
+
+def strict_float(value: Any, name: str) -> float:
+    """Return `value` as float if it is a finite int/float (bools and strings are rejected)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _cfg_error(name, "a finite number", value)
+    out = float(value)
+    if not math.isfinite(out):
+        raise _cfg_error(name, "a finite number", value)
+    return out
+
+
+def strict_optional_float(data: dict[str, Any], key: str) -> float | None:
+    value = data.get(key)
+    return None if value is None else strict_float(value, key)
+
+
+def strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise _cfg_error(name, "a JSON boolean", value)
+    return value
+
+
+def _require_dict(value: Any, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise _cfg_error(name, "a JSON object", value)
+    return value
+
+
+def _require_list(value: Any, name: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise _cfg_error(name, "a JSON array", value)
+    return value
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(float(value))
+    )
 
 
 class ImageComparisonError(Exception):
@@ -78,12 +143,21 @@ class RectRegion:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RectRegion:
+        data = _require_dict(data, "region")
+        name = data.get("name", "roi")
+        if not isinstance(name, str):
+            raise _cfg_error("region.name", "a string", name)
+        for key in ("x", "y", "width", "height"):
+            if key not in data:
+                raise ImageComparisonError(
+                    "invalid_threshold", f"Region '{name}' is missing '{key}'."
+                )
         return cls(
-            name=str(data.get("name", "roi")),
-            x=int(data["x"]),
-            y=int(data["y"]),
-            width=int(data["width"]),
-            height=int(data["height"]),
+            name=name,
+            x=strict_int(data["x"], f"{name}.x"),
+            y=strict_int(data["y"], f"{name}.y"),
+            width=strict_int(data["width"], f"{name}.width"),
+            height=strict_int(data["height"], f"{name}.height"),
         )
 
 
@@ -99,6 +173,23 @@ class RegionTolerance:
 
     def validate(self, image_width: int, image_height: int) -> None:
         self.region.validate_within(image_width, image_height)
+        if isinstance(self.pixel_tolerance, bool) or not isinstance(
+            self.pixel_tolerance, int
+        ):
+            raise ImageComparisonError(
+                "invalid_tolerance",
+                f"Region '{self.region.name}' pixel_tolerance must be an integer.",
+            )
+        for field_name, val in (
+            ("max_changed_pixel_ratio", self.max_changed_pixel_ratio),
+            ("max_mae", self.max_mae),
+            ("max_rmse", self.max_rmse),
+        ):
+            if val is not None and not _is_finite_number(val):
+                raise ImageComparisonError(
+                    "invalid_tolerance",
+                    f"Region '{self.region.name}' {field_name} must be a finite number.",
+                )
         if not 0 <= self.pixel_tolerance <= 255:
             raise ImageComparisonError(
                 "invalid_tolerance",
@@ -133,18 +224,17 @@ class RegionTolerance:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RegionTolerance:
+        region = RectRegion.from_dict(data)
         return cls(
-            region=RectRegion.from_dict(data),
-            pixel_tolerance=int(data.get("pixel_tolerance", 0)),
-            max_changed_pixel_ratio=(
-                float(data["max_changed_pixel_ratio"])
-                if data.get("max_changed_pixel_ratio") is not None
-                else None
+            region=region,
+            pixel_tolerance=strict_int(
+                data.get("pixel_tolerance", 0), f"{region.name}.pixel_tolerance"
             ),
-            max_mae=float(data["max_mae"]) if data.get("max_mae") is not None else None,
-            max_rmse=float(data["max_rmse"])
-            if data.get("max_rmse") is not None
-            else None,
+            max_changed_pixel_ratio=strict_optional_float(
+                data, "max_changed_pixel_ratio"
+            ),
+            max_mae=strict_optional_float(data, "max_mae"),
+            max_rmse=strict_optional_float(data, "max_rmse"),
         )
 
 
@@ -161,6 +251,28 @@ class ComparisonThresholds:
     min_ssim: float | None = None
 
     def validate(self) -> None:
+        if not isinstance(self.require_exact_match, bool):
+            raise ImageComparisonError(
+                "invalid_threshold", "require_exact_match must be a boolean."
+            )
+        if isinstance(self.pixel_tolerance, bool) or not isinstance(
+            self.pixel_tolerance, int
+        ):
+            raise ImageComparisonError(
+                "invalid_threshold", "pixel_tolerance must be an integer."
+            )
+        for field_name, val in (
+            ("max_changed_pixel_ratio", self.max_changed_pixel_ratio),
+            ("max_mae", self.max_mae),
+            ("max_rmse", self.max_rmse),
+            ("min_psnr_db", self.min_psnr_db),
+            ("min_ssim", self.min_ssim),
+        ):
+            if val is not None and not _is_finite_number(val):
+                raise ImageComparisonError(
+                    "invalid_threshold",
+                    f"{field_name} must be a finite number, got {val!r}.",
+                )
         if not 0 <= self.pixel_tolerance <= 255:
             raise ImageComparisonError(
                 "invalid_threshold",
@@ -200,23 +312,25 @@ class ComparisonThresholds:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ComparisonThresholds:
-        return cls(
-            require_exact_match=bool(data.get("require_exact_match", False)),
-            pixel_tolerance=int(data.get("pixel_tolerance", 0)),
-            max_changed_pixel_ratio=float(data.get("max_changed_pixel_ratio", 0.0)),
-            max_mae=float(data["max_mae"]) if data.get("max_mae") is not None else None,
-            max_rmse=float(data["max_rmse"])
-            if data.get("max_rmse") is not None
-            else None,
-            min_psnr_db=(
-                float(data["min_psnr_db"])
-                if data.get("min_psnr_db") is not None
-                else None
+        """Parse typed thresholds; bools/strings/NaN/Infinity are rejected, never coerced."""
+        data = _require_dict(data, "thresholds")
+        out = cls(
+            require_exact_match=strict_bool(
+                data.get("require_exact_match", False), "require_exact_match"
             ),
-            min_ssim=float(data["min_ssim"])
-            if data.get("min_ssim") is not None
-            else None,
+            pixel_tolerance=strict_int(
+                data.get("pixel_tolerance", 0), "pixel_tolerance"
+            ),
+            max_changed_pixel_ratio=strict_float(
+                data.get("max_changed_pixel_ratio", 0.0), "max_changed_pixel_ratio"
+            ),
+            max_mae=strict_optional_float(data, "max_mae"),
+            max_rmse=strict_optional_float(data, "max_rmse"),
+            min_psnr_db=strict_optional_float(data, "min_psnr_db"),
+            min_ssim=strict_optional_float(data, "min_ssim"),
         )
+        out.validate()
+        return out
 
 
 @dataclass(frozen=True)
@@ -236,24 +350,33 @@ class ComparisonConfig:
     def from_dict(
         cls, data: dict[str, Any], base_dir: Path | None = None
     ) -> ComparisonConfig:
+        data = _require_dict(data, "comparison rules")
         thresholds = ComparisonThresholds.from_dict(data.get("thresholds", data))
         include_rois = tuple(
-            RectRegion.from_dict(r) for r in data.get("include_rois", ())
+            RectRegion.from_dict(r)
+            for r in _require_list(data.get("include_rois", []), "include_rois")
         )
         exclude_rois = tuple(
-            RectRegion.from_dict(r) for r in data.get("exclude_rois", ())
+            RectRegion.from_dict(r)
+            for r in _require_list(data.get("exclude_rois", []), "exclude_rois")
         )
         region_tols = tuple(
-            RegionTolerance.from_dict(r) for r in data.get("region_tolerances", ())
+            RegionTolerance.from_dict(r)
+            for r in _require_list(
+                data.get("region_tolerances", []), "region_tolerances"
+            )
         )
         raw_mask = data.get("mask_path")
         mask_path: Path | None = None
-        if raw_mask:
-            candidate = Path(str(raw_mask))
-            mask_path = (
-                (base_dir / candidate).resolve()
-                if (base_dir is not None and not candidate.is_absolute())
-                else candidate
+        if raw_mask is not None:
+            mask_path = resolve_contained_mask_path(raw_mask, base_dir)
+        min_ratio = strict_float(
+            data.get("min_active_pixel_ratio", 1e-6), "min_active_pixel_ratio"
+        )
+        if not 0.0 < min_ratio <= 1.0:
+            raise ImageComparisonError(
+                "invalid_threshold",
+                f"min_active_pixel_ratio must lie in (0.0, 1.0], got {min_ratio}.",
             )
         return cls(
             thresholds=thresholds,
@@ -261,10 +384,41 @@ class ComparisonConfig:
             exclude_rois=exclude_rois,
             region_tolerances=region_tols,
             mask_path=mask_path,
-            compute_ssim=bool(data.get("compute_ssim", True)),
-            force_rgba=bool(data.get("force_rgba", False)),
-            min_active_pixel_ratio=float(data.get("min_active_pixel_ratio", 1e-6)),
+            compute_ssim=strict_bool(data.get("compute_ssim", True), "compute_ssim"),
+            force_rgba=strict_bool(data.get("force_rgba", False), "force_rgba"),
+            min_active_pixel_ratio=min_ratio,
         )
+
+
+def resolve_contained_mask_path(raw_mask: Any, base_dir: Path | None) -> Path:
+    """Resolve a rules-file `mask_path` that must stay inside the rules directory.
+
+    Absolute paths, `..` traversal, and symlinks resolving outside `base_dir` are rejected,
+    so a shared rules file can never read arbitrary files on the evaluating machine.
+    """
+    if not isinstance(raw_mask, str) or not raw_mask.strip():
+        raise ImageComparisonError(
+            "invalid_mask_path", "mask_path must be a non-empty relative string."
+        )
+    if base_dir is None:
+        raise ImageComparisonError(
+            "invalid_mask_path",
+            "mask_path in comparison rules requires a rules directory to resolve against.",
+        )
+    candidate = Path(raw_mask)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ImageComparisonError(
+            "invalid_mask_path",
+            f"mask_path '{raw_mask}' must be relative to the rules file without '..'.",
+        )
+    root = base_dir.resolve()
+    resolved = (root / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ImageComparisonError(
+            "invalid_mask_path",
+            f"mask_path '{raw_mask}' resolves outside the rules directory.",
+        )
+    return resolved
 
 
 @dataclass(frozen=True)

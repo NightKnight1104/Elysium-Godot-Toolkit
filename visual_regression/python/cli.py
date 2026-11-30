@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, NoReturn
@@ -29,6 +30,7 @@ from visual_regression.python.metrics import (
     ImageComparisonError,
     RectRegion,
     compare_image_files,
+    strict_json_loads,
 )
 from visual_regression.python.report import (
     build_suite_report,
@@ -101,8 +103,8 @@ def _load_json_dict(path: Path, label: str) -> dict[str, Any]:
             "missing_config", f"{label} file not found: {path.name}"
         )
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        parsed = strict_json_loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise ImageComparisonError(
             "invalid_config", f"Invalid {label} JSON: {exc}"
         ) from exc
@@ -673,6 +675,17 @@ def _cmd_baseline_validate(args: argparse.Namespace) -> int:
     return EXIT_OK if not invalid else EXIT_ERROR
 
 
+def _finite_float(raw: str) -> float:
+    """argparse type: finite float only (`nan`, `inf`, `-inf` are rejected)."""
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"non-finite number not permitted: {raw!r}")
+    return value
+
+
 def _add_threshold_and_mask_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--rules-json",
@@ -686,12 +699,20 @@ def _add_threshold_and_mask_args(parser: argparse.ArgumentParser) -> None:
         "--pixel-tolerance", type=int, help="Per-pixel channel delta tolerance (0..255)"
     )
     parser.add_argument(
-        "--max-changed-ratio", type=float, help="Max allowed changed pixel ratio (0..1)"
+        "--max-changed-ratio",
+        type=_finite_float,
+        help="Max allowed changed pixel ratio (0..1)",
     )
-    parser.add_argument("--max-mae", type=float, help="Max allowed MAE (0..255)")
-    parser.add_argument("--max-rmse", type=float, help="Max allowed RMSE (0..255)")
-    parser.add_argument("--min-psnr", type=float, help="Min allowed PSNR in dB")
-    parser.add_argument("--min-ssim", type=float, help="Min allowed SSIM (-1..1)")
+    parser.add_argument(
+        "--max-mae", type=_finite_float, help="Max allowed MAE (0..255)"
+    )
+    parser.add_argument(
+        "--max-rmse", type=_finite_float, help="Max allowed RMSE (0..255)"
+    )
+    parser.add_argument("--min-psnr", type=_finite_float, help="Min allowed PSNR in dB")
+    parser.add_argument(
+        "--min-ssim", type=_finite_float, help="Min allowed SSIM (-1..1)"
+    )
     parser.add_argument("--no-ssim", action="store_true", help="Skip SSIM calculation")
     parser.add_argument(
         "--force-rgba",
