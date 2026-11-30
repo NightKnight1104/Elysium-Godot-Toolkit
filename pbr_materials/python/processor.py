@@ -352,8 +352,8 @@ def resample_pbr_map(
                 f"Resampled '{slot.value}' {w}x{h} -> {target_w}x{target_h} in linearized sRGB."
             )
 
+        # Linearize one channel at a time so only one full-size float32 plane is alive.
         has_a = arr.shape[2] == 4
-        lin_rgb = _SRGB_TO_LINEAR_LUT[arr[:, :, :3]]
         if has_a:
             alpha_f = arr[:, :, 3].astype(np.float32) / 255.0
             res_a = np.clip(
@@ -361,7 +361,7 @@ def resample_pbr_map(
             )
             res_rgb = np.empty((target_h, target_w, 3), dtype=np.float32)
             for ch in range(3):
-                premult = lin_rgb[:, :, ch] * alpha_f
+                premult = _SRGB_TO_LINEAR_LUT[arr[:, :, ch]] * alpha_f
                 r_pre = _resize_float32_plane(premult, target_w, target_h)
                 res_rgb[:, :, ch] = np.where(
                     res_a > 1e-6, r_pre / np.maximum(res_a, 1e-6), 0.0
@@ -378,7 +378,7 @@ def resample_pbr_map(
         res_rgb_no_a = np.empty((target_h, target_w, 3), dtype=np.float32)
         for ch in range(3):
             res_rgb_no_a[:, :, ch] = _resize_float32_plane(
-                lin_rgb[:, :, ch], target_w, target_h
+                _SRGB_TO_LINEAR_LUT[arr[:, :, ch]], target_w, target_h
             )
         return _linear_to_srgb_u8_chunked(res_rgb_no_a, chunk_rows), (
             f"Resampled '{slot.value}' {w}x{h} -> {target_w}x{target_h} in linearized sRGB."
@@ -389,12 +389,10 @@ def resample_pbr_map(
             raise PbrValidationError(
                 "grayscale_normal_map", "Normal map resampling requires >= 3 channels."
             )
-        vec_in = arr[:, :, :3].astype(np.float32) * (2.0 / 255.0) - 1.0
         vec_out = np.empty((target_h, target_w, 3), dtype=np.float32)
         for ch in range(3):
-            vec_out[:, :, ch] = _resize_float32_plane(
-                vec_in[:, :, ch], target_w, target_h
-            )
+            component = arr[:, :, ch].astype(np.float32) * (2.0 / 255.0) - 1.0
+            vec_out[:, :, ch] = _resize_float32_plane(component, target_w, target_h)
         lengths = np.sqrt(np.sum(vec_out * vec_out, axis=2, keepdims=True))
         degenerate = lengths < 1e-6
         unit = np.where(
