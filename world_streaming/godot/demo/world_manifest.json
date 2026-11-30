@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0.0",
+  "toolkit_version": "0.1.0",
+  "chunk_size": 64.0,
+  "use_3d_partitioning": false,
+  "world_bounds": {
+    "min_chunk": [-2, 0, -2],
+    "max_chunk": [2, 0, 2]
+  },
+  "chunks": [
+    {
+      "chunk_id": "chunk_-1_-1",
+      "coords": [-1, 0, -1],
+      "resource_path": null,
+      "estimated_bytes": 49152,
+      "lod_variants": [],
+      "instances": [
+        {"instance_id": "p0", "mesh_key": "pine_prop", "position": [16.0, 2.1, 16.0], "interactive": false}
+      ]
+    },
+    {
+      "chunk_id": "chunk_0_0",
+      "coords": [0, 0, 0],
+      "resource_path": null,
+      "estimated_bytes": 49152,
+      "lod_variants": [],
+      "instances": [
+        {"instance_id": "p1", "mesh_key": "boulder_prop", "position": [24.0, 0.45, 28.0], "interactive": false},
+        {"instance_id": "beacon0", "mesh_key": "boulder_prop", "position": [38.0, 1.2, 38.0], "interactive": true}
+      ]
+    },
+    {
+      "chunk_id": "chunk_1_0",
+      "coords": [1, 0, 0],
+      "resource_path": null,
+      "estimated_bytes": 49152,
+      "lod_variants": [],
+      "instances": []
+    }
+  ]
+}

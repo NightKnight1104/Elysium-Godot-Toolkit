@@ -1,0 +1,120 @@
+---
+name: World Streaming & LOD Toolkit CI
+
+"on":
+  push:
+    branches:
+      - main
+      - antigravity/toolkit-world-streaming
+  pull_request:
+    paths:
+      - "world_streaming/**"
+      - "tests/world_streaming/**"
+      - "docs/world_streaming/**"
+      - "tools/run_world_streaming_tests.py"
+      - "tools/run_world_streaming_benchmark.py"
+      - "tools/setup_environment.sh"
+      - ".github/workflows/world-streaming-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: world-streaming-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  world-streaming-qa:
+    name: Lint, Security, Stress & Godot 4.6.3/4.7.2 Streaming Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and verify isolated toolkit environment
+        run: |
+          bash tools/setup_environment.sh
+          bash tools/setup_environment.sh --check-only
+
+      - name: Static analysis (Ruff, mypy --strict, gdlint, shellcheck, actionlint, yamllint)
+        run: |
+          /opt/elysium-toolkit/venv/bin/ruff check \
+            world_streaming tools/run_world_streaming_tests.py \
+            tools/run_world_streaming_benchmark.py tests/world_streaming
+          /opt/elysium-toolkit/venv/bin/ruff format --check \
+            world_streaming tools/run_world_streaming_tests.py \
+            tools/run_world_streaming_benchmark.py tests/world_streaming
+          /opt/elysium-toolkit/venv/bin/mypy --strict \
+            world_streaming tools/run_world_streaming_tests.py \
+            tools/run_world_streaming_benchmark.py tests/world_streaming
+          gdformat --check \
+            world_streaming/godot/addons/elysium_world_streaming/*.gd \
+            world_streaming/godot/demo/*.gd \
+            world_streaming/godot/benchmarks/*.gd \
+            world_streaming/godot/tests/*.gd
+          gdlint \
+            world_streaming/godot/addons/elysium_world_streaming/*.gd \
+            world_streaming/godot/demo/*.gd \
+            world_streaming/godot/benchmarks/*.gd \
+            world_streaming/godot/tests/*.gd
+          shellcheck tools/setup_environment.sh
+          actionlint .github/workflows/world-streaming-ci.yml
+          /opt/elysium-toolkit/venv/bin/yamllint -s \
+            -d "{extends: default, rules: {line-length: {max: 110}}}" \
+            .github/workflows/world-streaming-ci.yml
+          markdownlint-cli2 --config docs/world_streaming/.markdownlint-cli2.jsonc \
+            "world_streaming/README.md" "docs/world_streaming/*.md"
+
+      - name: Run Python + Godot 4.6.3 & 4.7.2 integration, 100/1000-stress & ObjectDB suite
+        run: |
+          elysium-python tools/run_world_streaming_tests.py
+
+      - name: Run bounded controlled Forward+ (Lavapipe) benchmark smoke check
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/world_streaming_ci_bench"
+          elysium-python tools/run_world_streaming_benchmark.py \
+            --godot-bin godot-4.6.3 \
+            --mode forward_plus \
+            --warmup-frames 8 \
+            --measured-frames 24 \
+            --output-dir "${OUT_DIR}"
+
+      - name: Upload controlled benchmark summary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-streaming-benchmark-reports
+          path: ${{ runner.temp }}/world_streaming_ci_bench/
+          retention-days: 14
+
+  extended-benchmark:
+    name: Optional Extended Multi-Engine Benchmark (Manual Dispatch)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup environment
+        run: bash tools/setup_environment.sh
+
+      - name: Run extended 120-frame benchmarks on Godot 4.6.3 and 4.7.2
+        run: |
+          mkdir -p "${RUNNER_TEMP}/extended_bench"
+          for bin in godot-4.6.3 godot-4.7.2; do
+            elysium-python tools/run_world_streaming_benchmark.py \
+              --godot-bin "${bin}" \
+              --mode forward_plus \
+              --warmup-frames 20 \
+              --measured-frames 120 \
+              --output-dir "${RUNNER_TEMP}/extended_bench/${bin}"
+          done
+
+      - name: Upload extended benchmark reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-streaming-extended-benchmarks
+          path: ${{ runner.temp }}/extended_bench/
+          retention-days: 14
