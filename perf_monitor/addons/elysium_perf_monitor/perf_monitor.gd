@@ -16,6 +16,10 @@ extends Node
 ##   4. `gpu_metrics` (`rendering_server_viewport_gpu_timestamp`): Hardware GPU
 ##      viewport render time, reported ONLY when enabled on a supported
 ##      non-software GPU backend. Unavailable metrics are always `null`.
+##      Godot reports `0.0` until the first timestamps of a newly measured
+##      viewport are read back (observed: two frames) and the Compatibility
+##      renderer never measures viewport times; both cases are `null` with an
+##      explicit status, never a synthetic `0.0`.
 ##
 ## Slow-frame counter semantics:
 ##   - `window_counts` always reflects frames currently inside the rolling ring
@@ -31,11 +35,18 @@ const ExporterScript = preload("res://addons/elysium_perf_monitor/perf_exporter.
 const SCHEMA_VERSION: int = 2
 const DEFAULT_WINDOW_SIZE: int = 300
 const DEFAULT_SLOW_THRESHOLDS_MS: PackedFloat64Array = [16.6667, 33.3333]
+# Frames after enabling measurement during which RenderingServer still returns
+# the placeholder `0.0` (two frames observed with Vulkan/Lavapipe on 4.7.2; one
+# extra frame of margin).
+const VIEWPORT_TIMING_WARMUP_FRAMES: int = 3
 
 # Shared reference counts (`RID -> int`) so multiple ElysiumPerfMonitor instances
 # attached to the same Viewport never disable measurement while another active
 # monitor still claims it.
 static var _viewport_timing_refcounts: Dictionary = {}
+# `RID -> Engine.get_frames_drawn()` when measurement was switched on, so the
+# readback latency is honoured for every monitor sharing the viewport.
+static var _viewport_timing_enabled_frame: Dictionary = {}
 
 @export var autostart: bool = true
 @export var pause_when_tree_paused: bool = true
@@ -406,21 +417,35 @@ func _collect_viewport_timings(env: Dictionary) -> Dictionary:
 		result["status"] = "invalid_viewport_rid"
 		return result
 
-	var cpu_ms: float = RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
-	if not is_nan(cpu_ms) and not is_inf(cpu_ms) and cpu_ms >= 0.0:
-		result["render_cpu_ms"] = cpu_ms
-
 	if str(env["rendering_method"]) == "gl_compatibility":
+		# The Compatibility renderer does not measure viewport render times; its
+		# constant 0.0 is a placeholder, not a measurement.
 		result["status"] = "compatibility_renderer_no_gpu_timestamps"
 		return result
 
+	var enabled_frame: int = int(
+		_viewport_timing_enabled_frame.get(vp_rid, Engine.get_frames_drawn())
+	)
+	if Engine.get_frames_drawn() - enabled_frame < VIEWPORT_TIMING_WARMUP_FRAMES:
+		result["status"] = "viewport_timing_warming_up"
+		return result
+
+	var cpu_ms: float = RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+	if _is_measured_duration(cpu_ms):
+		result["render_cpu_ms"] = cpu_ms
+
 	var gpu_ms: float = RenderingServer.viewport_get_measured_render_time_gpu(vp_rid)
-	if not is_nan(gpu_ms) and not is_inf(gpu_ms) and gpu_ms >= 0.0:
+	if _is_measured_duration(gpu_ms):
 		result["render_gpu_raw_ms"] = gpu_ms
 		result["status"] = "ok"
 	else:
 		result["status"] = "gpu_timestamp_unavailable"
 	return result
+
+
+static func _is_measured_duration(value_ms: float) -> bool:
+	# Exactly 0.0 is RenderingServer's "no timestamp yet" placeholder.
+	return not is_nan(value_ms) and not is_inf(value_ms) and value_ms > 0.0
 
 
 func _get_viewport_timing_guard_status(env: Dictionary) -> String:
@@ -572,6 +597,7 @@ func _sync_viewport_timing_registration() -> void:
 		_viewport_timing_refcounts[desired_rid] = prev_count + 1
 		if prev_count == 0:
 			RenderingServer.viewport_set_measure_render_time(desired_rid, true)
+			_viewport_timing_enabled_frame[desired_rid] = Engine.get_frames_drawn()
 		_claimed_viewport_rid = desired_rid
 
 
@@ -583,6 +609,7 @@ func _release_viewport_timing_claim() -> void:
 	var current_count: int = int(_viewport_timing_refcounts.get(rid, 0))
 	if current_count <= 1:
 		_viewport_timing_refcounts.erase(rid)
+		_viewport_timing_enabled_frame.erase(rid)
 		RenderingServer.viewport_set_measure_render_time(rid, false)
 	else:
 		_viewport_timing_refcounts[rid] = current_count - 1

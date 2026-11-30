@@ -39,6 +39,7 @@ func _run_all() -> void:
 	await _test_scene_tree_lifecycle_and_renderer_match()
 	await _test_monotonic_timing_time_scale_delay_and_pause()
 	await _test_viewport_gpu_timing_lifecycle_and_multi_instance()
+	await _test_viewport_timings_never_report_placeholder_zero()
 	await _test_overlay_freed_monitor_safety()
 
 	Engine.time_scale = 1.0
@@ -625,6 +626,33 @@ func _test_viewport_gpu_timing_lifecycle_and_multi_instance() -> void:
 		MonitorScript.get_active_viewport_timing_refcount(vp_rid) == 0,
 		"vp_refcount: freeing monitors leaves refcount strictly 0"
 	)
+
+
+func _test_viewport_timings_never_report_placeholder_zero() -> void:
+	# Review regression (PR #4): RenderingServer returns 0.0 until the first
+	# timestamps are read back, and gl_compatibility never measures viewports.
+	# Neither may surface as a measured 0.0 ms value.
+	var mon: Node = MonitorScript.new()
+	mon.enable_viewport_gpu_timing = true
+	root.add_child(mon)
+	var snap: Dictionary = mon.get_snapshot()
+	var is_headless: bool = bool(snap["environment"]["is_headless_or_dummy"])
+	var method: String = str(snap["environment"]["rendering_method"])
+	if not is_headless and method != "gl_compatibility":
+		_check(
+			str(snap["gpu_metrics"]["reason"]) == "viewport_timing_warming_up",
+			"vp_zero: freshly enabled measurement reports warming_up"
+		)
+	for _i in range(8):
+		await process_frame
+		snap = mon.get_snapshot()
+		var cpu_ms: Variant = snap["engine_metrics"]["cpu_processing"]["viewport_render_cpu_ms"]
+		var gpu: Dictionary = snap["gpu_metrics"]
+		for value in [cpu_ms, gpu["gpu_frame_time_ms"], gpu["software_rasterizer_frame_time_ms"]]:
+			_check(value == null or float(value) > 0.0, "vp_zero: timing is null or > 0")
+		if method == "gl_compatibility":
+			_check(cpu_ms == null, "vp_zero: gl_compatibility viewport cpu time is null")
+	mon.free()
 
 
 func _test_overlay_freed_monitor_safety() -> void:

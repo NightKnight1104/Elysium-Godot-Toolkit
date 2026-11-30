@@ -320,6 +320,7 @@ class GodotMultiVersionIntegrationTests(unittest.TestCase):
                     "software_rasterizer_not_hardware_gpu",
                     "compatibility_renderer_no_gpu_timestamps",
                     "gpu_timestamp_unavailable",
+                    "viewport_timing_warming_up",
                 ),
             )
 
