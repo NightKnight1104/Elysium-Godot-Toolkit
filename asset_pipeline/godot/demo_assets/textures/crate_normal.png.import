@@ -1,0 +1,17 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://cratenrm0001"
+path="res://.godot/imported/crate_normal.png-demo.ctex"
+
+[deps]
+
+source_file="res://demo_assets/textures/crate_normal.png"
+dest_files=["res://.godot/imported/crate_normal.png-demo.ctex"]
+
+[params]
+
+compress/mode=2
+compress/normal_map=2
+mipmaps/generate=true

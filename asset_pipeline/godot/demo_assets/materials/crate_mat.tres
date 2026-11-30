@@ -1,0 +1,7 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://cratemat0001"]
+
+[ext_resource type="Texture2D" path="res://demo_assets/textures/crate_albedo.png" id="1_tex"]
+
+[resource]
+albedo_texture = ExtResource("1_tex")
+roughness = 0.75
