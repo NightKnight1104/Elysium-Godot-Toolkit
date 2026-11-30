@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "description": "Default multi-scene, multi-camera capture suite for Elysium Visual Regression Toolkit.",
+  "shots": [
+    {
+      "id": "showcase_overview",
+      "scene_path": "res://scenes/material_lighting_showcase.tscn",
+      "camera_name": "overview",
+      "width": 480,
+      "height": 270,
+      "graphics_profile": "medium",
+      "seed": 1337,
+      "warmup_frames": 8,
+      "capture_frame": 0,
+      "variant": "baseline",
+      "thresholds": {
+        "pixel_tolerance": 2,
+        "max_changed_pixel_ratio": 0.005,
+        "max_mae": 0.5,
+        "max_rmse": 2.0,
+        "min_psnr_db": 42.0,
+        "min_ssim": 0.995
+      }
+    },
+    {
+      "id": "showcase_materials_closeup",
+      "scene_path": "res://scenes/material_lighting_showcase.tscn",
+      "camera_name": "materials_closeup",
+      "width": 480,
+      "height": 270,
+      "graphics_profile": "high",
+      "seed": 1337,
+      "warmup_frames": 8,
+      "capture_frame": 0,
+      "variant": "baseline",
+      "thresholds": {
+        "pixel_tolerance": 2,
+        "max_changed_pixel_ratio": 0.005,
+        "max_mae": 0.5,
+        "max_rmse": 2.0,
+        "min_psnr_db": 42.0,
+        "min_ssim": 0.995
+      }
+    },
+    {
+      "id": "showcase_ortho_top",
+      "scene_path": "res://scenes/material_lighting_showcase.tscn",
+      "camera_name": "ortho_top",
+      "width": 480,
+      "height": 270,
+      "graphics_profile": "medium",
+      "seed": 1337,
+      "warmup_frames": 8,
+      "capture_frame": 0,
+      "variant": "baseline",
+      "thresholds": {
+        "pixel_tolerance": 2,
+        "max_changed_pixel_ratio": 0.005,
+        "max_mae": 0.5,
+        "max_rmse": 2.0,
+        "min_psnr_db": 42.0,
+        "min_ssim": 0.995
+      }
+    },
+    {
+      "id": "shader_lab_front",
+      "scene_path": "res://scenes/shader_transparency_lab.tscn",
+      "camera_name": "front_angle",
+      "width": 480,
+      "height": 270,
+      "graphics_profile": "medium",
+      "seed": 2026,
+      "warmup_frames": 8,
+      "capture_frame": 0,
+      "variant": "baseline",
+      "thresholds": {
+        "pixel_tolerance": 2,
+        "max_changed_pixel_ratio": 0.005,
+        "max_mae": 0.5,
+        "max_rmse": 2.0,
+        "min_psnr_db": 42.0,
+        "min_ssim": 0.995
+      }
+    },
+    {
+      "id": "shader_lab_layered_alpha",
+      "scene_path": "res://scenes/shader_transparency_lab.tscn",
+      "camera_name": "layered_alpha",
+      "width": 480,
+      "height": 270,
+      "graphics_profile": "medium",
+      "seed": 2026,
+      "warmup_frames": 8,
+      "capture_frame": 0,
+      "variant": "baseline",
+      "transparent_bg": true,
+      "thresholds": {
+        "pixel_tolerance": 2,
+        "max_changed_pixel_ratio": 0.005,
+        "max_mae": 0.5,
+        "max_rmse": 2.0,
+        "min_psnr_db": 42.0,
+        "min_ssim": 0.995
+      }
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+name: Visual Regression Toolkit CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-visual-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Provision verified toolkit environment (Godot 4.6.3, 4.7.2, QA tools, Xvfb/Lavapipe)
+        shell: bash
+        run: bash tools/setup_environment.sh
+
+      - name: Static analysis and linters
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck tools/setup_environment.sh
+          actionlint
+          YAML_RULES="document-start: disable, line-length: {max: 120}, truthy: {check-keys: false}"
+          yamllint -d "{extends: default, rules: {$YAML_RULES}}" \
+            .github/workflows/visual-regression-ci.yml
+          markdownlint-cli2 --config docs/visual_regression/.markdownlint-cli2.jsonc \
+            "visual_regression/**/*.md" "docs/visual_regression/**/*.md"
+          gdformat --check \
+            visual_regression/godot/addons/elysium_visual_regression/*.gd \
+            visual_regression/godot/scenes/*.gd \
+            visual_regression/godot/tests/*.gd
+          gdlint \
+            visual_regression/godot/addons/elysium_visual_regression/*.gd \
+            visual_regression/godot/scenes/*.gd \
+            visual_regression/godot/tests/*.gd
+          elysium-python -m ruff check \
+            visual_regression tools/run_visual_regression.py tests/visual_regression
+          elysium-python -m ruff format --check \
+            visual_regression tools/run_visual_regression.py tests/visual_regression
+          elysium-python -m mypy --strict \
+            visual_regression tools/run_visual_regression.py tests/visual_regression
+
+      - name: Run Python unit tests and 2x2 Godot (4.6.3 & 4.7.2 x Compatibility & Forward+) suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. elysium-python -m pytest -v
+
+      - name: Generate sample JSON/HTML reports and regression diff artifacts (no baseline mutation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/visual-regression
+          elysium-python tools/run_visual_regression.py capture \
+            --godot godot-4.7.2 \
+            --manifest visual_regression/examples/capture_suite_default.json \
+            --renderer gl_compatibility \
+            --xvfb \
+            --output evidence/visual-regression/captures_baseline
+          elysium-python tools/run_visual_regression.py baseline-create \
+            --baseline-dir evidence/visual-regression/baselines \
+            --capture-dir evidence/visual-regression/captures_baseline \
+            --commit-sha "${GITHUB_SHA:-local}"
+          elysium-python tools/run_visual_regression.py baseline-validate \
+            --baseline-dir evidence/visual-regression/baselines \
+            --json-output evidence/visual-regression/baseline_validation.json
+          elysium-python tools/run_visual_regression.py suite \
+            --baseline-dir evidence/visual-regression/baselines \
+            --capture-dir evidence/visual-regression/captures_baseline \
+            --title "Baseline Self-Check (Expected PASS)" \
+            --output evidence/visual-regression/report_pass
+          elysium-python tools/run_visual_regression.py capture \
+            --godot godot-4.7.2 \
+            --scene res://scenes/material_lighting_showcase.tscn \
+            --camera overview \
+            --shot-id showcase_overview \
+            --width 480 --height 270 \
+            --variant shader_regression \
+            --renderer gl_compatibility \
+            --xvfb \
+            --output evidence/visual-regression/captures_shader_regression
+          set +e
+          elysium-python tools/run_visual_regression.py suite \
+            --baseline-dir evidence/visual-regression/baselines \
+            --capture-dir evidence/visual-regression/captures_shader_regression \
+            --title "Controlled Shader Regression Demo (Expected REGRESSION)" \
+            --output evidence/visual-regression/report_shader_regression
+          REG_RC=$?
+          set -e
+          if [[ "$REG_RC" -ne 1 ]]; then
+            echo "Expected exit code 1 for controlled shader regression, got $REG_RC"
+            exit 1
+          fi
+
+      - name: Upload Visual Regression JSON/HTML reports and diff heatmaps
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: visual-regression-reports
+          path: |
+            evidence/visual-regression/baseline_validation.json
+            evidence/visual-regression/report_pass/
+            evidence/visual-regression/report_shader_regression/
+          if-no-files-found: warn
+          retention-days: 7

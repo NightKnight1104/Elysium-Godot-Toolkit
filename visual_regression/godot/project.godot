@@ -1,0 +1,9 @@
+config_version=5
+
+[application]
+config/name="Elysium Visual Regression Demo & Capture"
+run/main_scene="res://scenes/material_lighting_showcase.tscn"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
