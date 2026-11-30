@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "assets": [
+    {
+      "asset_name": "Modular Storage Crate",
+      "relative_path": "demo_assets/models/crate_prop_valid.glb",
+      "source_url": "https://github.com/NightKnight1104/Elysium-Godot-Toolkit",
+      "author": "Elysium Godot Toolkit Contributors",
+      "source_version": "1.0.0",
+      "license_id": "CC0-1.0",
+      "attribution_requirements": "Public domain dedication (CC0-1.0); attribution optional.",
+      "acquired_date": "2026-11-30",
+      "original_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "current_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "modification_history": [
+        "Procedurally generated synthetic fixture for public toolkit CI"
+      ],
+      "verification_status": "self_authored",
+      "redistribution_confirmed": true,
+      "notes": "Example provenance record illustrating all required SPDX fields."
+    }
+  ]
+}

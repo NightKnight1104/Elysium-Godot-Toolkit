@@ -1,0 +1,111 @@
+---
+name: Asset Pipeline Toolkit CI
+
+"on":
+  push:
+    branches:
+      - main
+      - antigravity/toolkit-asset-pipeline
+  pull_request:
+    paths:
+      - "asset_pipeline/**"
+      - "tests/asset_pipeline/**"
+      - "docs/asset_pipeline/**"
+      - "tools/run_asset_pipeline.py"
+      - "tools/setup_environment.sh"
+      - ".github/workflows/asset-pipeline-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asset-pipeline-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asset-pipeline-qa:
+    name: Lint, Security, Godot 4.6.3/4.7.2 & Regression Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and verify isolated toolkit environment
+        run: |
+          bash tools/setup_environment.sh
+          bash tools/setup_environment.sh --check-only
+
+      - name: Static analysis (Ruff, mypy --strict, gdlint, shellcheck, actionlint, yamllint)
+        run: |
+          /opt/elysium-toolkit/venv/bin/ruff check \
+            asset_pipeline tools/run_asset_pipeline.py tests/asset_pipeline
+          /opt/elysium-toolkit/venv/bin/ruff format --check \
+            asset_pipeline tools/run_asset_pipeline.py tests/asset_pipeline
+          /opt/elysium-toolkit/venv/bin/mypy --strict \
+            asset_pipeline tools/run_asset_pipeline.py tests/asset_pipeline
+          gdformat --check \
+            asset_pipeline/godot/addons/elysium_asset_pipeline/*.gd \
+            asset_pipeline/godot/tests/*.gd
+          gdlint \
+            asset_pipeline/godot/addons/elysium_asset_pipeline/*.gd \
+            asset_pipeline/godot/tests/*.gd
+          shellcheck tools/setup_environment.sh
+          actionlint .github/workflows/asset-pipeline-ci.yml
+          /opt/elysium-toolkit/venv/bin/yamllint -d "{extends: default, rules: {line-length: {max: 110}}}" \
+            .github/workflows/asset-pipeline-ci.yml
+          markdownlint-cli2 --config docs/asset_pipeline/.markdownlint-cli2.jsonc \
+            "asset_pipeline/README.md" "docs/asset_pipeline/*.md"
+
+      - name: Run full pytest + Godot 4.6.3 & 4.7.2 (Headless, Compatibility, Forward+) suite
+        run: |
+          /opt/elysium-toolkit/venv/bin/pytest -v tests/asset_pipeline
+
+      - name: Run passing and intentionally failing CLI validation & regression demos
+        run: |
+          OUT_BASE="${RUNNER_TEMP}/asset_pipeline_ci_artifacts"
+          mkdir -p "${OUT_BASE}"
+
+          # 1. Passing audit + multi-format report bundle (exit code 0)
+          elysium-python tools/run_asset_pipeline.py validate \
+            --project-root asset_pipeline/godot \
+            --godot-bin godot-4.6.3 \
+            --require-godot \
+            --strict-provenance \
+            --pixel-fingerprints \
+            --output-dir "${OUT_BASE}/passing_bundle"
+
+          # 2. Intentionally failing quarantined negative audit (must return exit code 1)
+          set +e
+          elysium-python tools/run_asset_pipeline.py validate \
+            --project-root asset_pipeline/godot \
+            --include-quarantined \
+            --output-json "${OUT_BASE}/quarantined_candidate.json"
+          NEG_RC=$?
+          set -e
+          if [[ "${NEG_RC}" -ne 1 ]]; then
+            echo "Expected exit code 1 for quarantined negative validation, got ${NEG_RC}" >&2
+            exit 1
+          fi
+
+          # 3. Intentionally failing regression comparison (must return exit code 1)
+          set +e
+          elysium-python tools/run_asset_pipeline.py compare \
+            --baseline "${OUT_BASE}/passing_bundle/audit_report.json" \
+            --candidate "${OUT_BASE}/quarantined_candidate.json" \
+            --output-json "${OUT_BASE}/passing_bundle/comparison_regression.json" \
+            --output-html "${OUT_BASE}/passing_bundle/comparison_regression.html"
+          CMP_RC=$?
+          set -e
+          if [[ "${CMP_RC}" -ne 1 ]]; then
+            echo "Expected exit code 1 for regression comparison, got ${CMP_RC}" >&2
+            exit 1
+          fi
+
+      - name: Upload sample audit & regression reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-pipeline-sample-reports
+          path: ${{ runner.temp }}/asset_pipeline_ci_artifacts/passing_bundle/
+          retention-days: 14

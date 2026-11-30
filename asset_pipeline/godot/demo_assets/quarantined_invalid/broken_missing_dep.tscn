@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Texture2D" path="res://demo_assets/textures/DOES_NOT_EXIST.png" id="1_m"]
+[ext_resource type="Texture2D" path="res://demo_assets/Textures/Crate_Albedo.png" id="2_c"]
+
+[node name="Broken" type="Node3D"]

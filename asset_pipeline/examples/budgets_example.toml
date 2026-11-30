@@ -1,0 +1,29 @@
+# Starter customizable budget profile example (TOML)
+# Tune these example thresholds for your target platform and art style.
+base_profile = "balanced"
+
+[thresholds]
+max_triangles_per_asset = 20000
+max_vertices_per_asset = 30000
+max_surfaces_per_asset = 8
+max_materials_per_asset = 6
+max_bones_per_rig = 128
+max_morph_targets_per_asset = 32
+max_texture_dimension = 2048
+max_estimated_vram_per_asset_bytes = 16777216
+max_project_estimated_vram_bytes = 268435456
+max_asset_disk_bytes = 33554432
+lod_expected_levels = 3
+lod_min_reduction_ratio = 0.25
+lod_max_origin_drift = 0.05
+lod_max_extent_drift_ratio = 0.15
+
+[category_overrides.texture]
+max_asset_disk_bytes = 8388608
+
+[directory_overrides."demo_assets/characters/**"]
+max_triangles_per_asset = 45000
+max_bones_per_rig = 160
+
+[asset_overrides."demo_assets/models/statue_highpoly_overbudget.glb"]
+max_triangles_per_asset = 500

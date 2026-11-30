@@ -1,0 +1,15 @@
+[gd_scene format=3 uid="uid://demoscene001"]
+
+[ext_resource type="Material" uid="uid://cratemat0001" path="res://demo_assets/materials/crate_mat.tres" id="1_mat"]
+[ext_resource type="PackedScene" path="res://demo_assets/models/crate_prop_valid.glb" id="2_glb"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_1"]
+size = Vector3(1, 1, 1)
+
+[node name="ShowcaseRoot" type="Node3D"]
+
+[node name="PreviewBox" type="MeshInstance3D" parent="."]
+mesh = SubResource("BoxMesh_1")
+surface_material_override/0 = ExtResource("1_mat")
+
+[node name="ImportedCrate" parent="." instance=ExtResource("2_glb")]
