@@ -33,6 +33,10 @@ from visual_regression.python.metrics import (
     estimate_comparison_peak_bytes,
     strict_json_loads,
 )
+from visual_regression.python.runner import (
+    CaptureExecutionError,
+    validate_capture_manifest,
+)
 
 
 class StrictThresholdParsingTests(unittest.TestCase):
@@ -505,6 +509,276 @@ class FailClosedMetadataTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc, EXIT_OK)
+
+
+def _baseline_from(root: Path) -> tuple[Path, Path]:
+    cap = _write_capture(root, _complete_capture_meta())
+    base = root / "base"
+    rc = cli_main(
+        ["baseline-create", "--baseline-dir", str(base), "--capture-dir", str(cap)]
+    )
+    assert rc == EXIT_OK
+    return cap, base
+
+
+def _rewrite_summary(cap: Path, shots: list[dict[str, Any]]) -> None:
+    (cap / "capture_summary.json").write_text(
+        json.dumps({"schema_version": 1, "shots": shots}), encoding="utf-8"
+    )
+
+
+class PathContainmentAndIntegrityTests(unittest.TestCase):
+    """Summary paths, duplicate ids and baseline files must not escape or collide."""
+
+    def test_suite_rejects_paths_outside_capture_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap, base = _baseline_from(root)
+            outside = root / "outside.png"
+            Image.new("RGB", (24, 16), (40, 80, 120)).save(outside)
+            (cap / "link.png").symlink_to(outside)
+            for index, image_file in enumerate(
+                ("../outside.png", str(outside), "link.png", "sub/../shot_a.png", "")
+            ):
+                with self.subTest(image_file=image_file):
+                    _rewrite_summary(
+                        cap,
+                        [
+                            {
+                                "id": "shot_a",
+                                "image_file": image_file,
+                                "meta_file": "shot_a.capture.json",
+                            }
+                        ],
+                    )
+                    out = root / f"rep{index}"
+                    rc = cli_main(
+                        [
+                            "suite",
+                            "--baseline-dir",
+                            str(base),
+                            "--capture-dir",
+                            str(cap),
+                            "--output",
+                            str(out),
+                        ]
+                    )
+                    self.assertEqual(rc, EXIT_ERROR)
+                    report = json.loads(
+                        (out / "report.json").read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(report["entries"][0]["status"], "execution_error")
+
+    def test_suite_rejects_duplicate_shot_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap, base = _baseline_from(root)
+            shot = {
+                "id": "shot_a",
+                "image_file": "shot_a.png",
+                "meta_file": "shot_a.capture.json",
+            }
+            _rewrite_summary(cap, [shot, dict(shot)])
+            rc = cli_main(
+                [
+                    "suite",
+                    "--baseline-dir",
+                    str(base),
+                    "--capture-dir",
+                    str(cap),
+                    "--output",
+                    str(root / "rep"),
+                ]
+            )
+            self.assertEqual(rc, EXIT_ERROR)
+
+    def test_baseline_create_duplicates_write_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            shot = {
+                "id": "shot_a",
+                "image_file": "shot_a.png",
+                "meta_file": "shot_a.capture.json",
+            }
+            _rewrite_summary(cap, [shot, dict(shot)])
+            base = root / "base"
+            rc = cli_main(
+                [
+                    "baseline-create",
+                    "--baseline-dir",
+                    str(base),
+                    "--capture-dir",
+                    str(cap),
+                ]
+            )
+            self.assertEqual(rc, EXIT_ERROR)
+            self.assertFalse(base.exists() and any(base.iterdir()))
+
+    def test_baseline_create_rejects_summary_path_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            Image.new("RGB", (24, 16)).save(root / "outside.png")
+            _rewrite_summary(
+                cap,
+                [
+                    {
+                        "id": "shot_a",
+                        "image_file": "../outside.png",
+                        "meta_file": "shot_a.capture.json",
+                    }
+                ],
+            )
+            rc = cli_main(
+                [
+                    "baseline-create",
+                    "--baseline-dir",
+                    str(root / "base"),
+                    "--capture-dir",
+                    str(cap),
+                ]
+            )
+            self.assertEqual(rc, EXIT_ERROR)
+
+    def test_symlinked_baseline_targets_are_never_written_or_trusted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            base = root / "base"
+            base.mkdir()
+            victim = root / "victim.png"
+            victim.write_bytes(b"keep")
+            (base / "shot_a.png").symlink_to(victim)
+            rc = cli_main(
+                [
+                    "baseline-create",
+                    "--baseline-dir",
+                    str(base),
+                    "--capture-dir",
+                    str(cap),
+                    "--update-existing",
+                ]
+            )
+            self.assertEqual(rc, EXIT_ERROR)
+            self.assertEqual(victim.read_bytes(), b"keep")
+            with self.assertRaises(BaselineError):
+                load_baseline_metadata(base, "shot_a")
+
+    def test_metadata_declaring_another_id_is_corrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, base = _baseline_from(root)
+            meta_path = base / "shot_a.meta.json"
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            raw["baseline_id"] = "other"
+            meta_path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(BaselineError):
+                load_baseline_metadata(base, "shot_a")
+
+    def test_baseline_files_are_written_without_temp_leftovers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, base = _baseline_from(Path(tmp))
+            self.assertEqual(
+                sorted(p.name for p in base.iterdir()),
+                ["shot_a.meta.json", "shot_a.png"],
+            )
+
+    def test_require_all_baselines_flags_uncaptured_baselines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap, base = _baseline_from(root)
+            other_cap = root / "other"
+            other_cap.mkdir()
+            meta = _complete_capture_meta()
+            meta["id"] = meta["baseline_id"] = "shot_b"
+            Image.new("RGB", (24, 16), (40, 80, 120)).save(other_cap / "shot_b.png")
+            (other_cap / "shot_b.capture.json").write_text(
+                json.dumps(meta), encoding="utf-8"
+            )
+            _rewrite_summary(
+                other_cap,
+                [
+                    {
+                        "id": "shot_b",
+                        "image_file": "shot_b.png",
+                        "meta_file": "shot_b.capture.json",
+                    }
+                ],
+            )
+            self.assertEqual(
+                cli_main(
+                    [
+                        "baseline-create",
+                        "--baseline-dir",
+                        str(base),
+                        "--capture-dir",
+                        str(other_cap),
+                    ]
+                ),
+                EXIT_OK,
+            )
+            common = ["suite", "--baseline-dir", str(base), "--capture-dir", str(cap)]
+            self.assertEqual(cli_main([*common, "--output", str(root / "r1")]), EXIT_OK)
+            report = json.loads(
+                (root / "r1" / "report.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["metadata"]["baselines_not_captured"], ["shot_b"])
+            rc = cli_main(
+                [*common, "--require-all-baselines", "--output", str(root / "r2")]
+            )
+            self.assertEqual(rc, EXIT_ERROR)
+
+
+class CaptureManifestValidationTests(unittest.TestCase):
+    """Manifest problems the GDScript rig would hide are rejected before Godot runs."""
+
+    @staticmethod
+    def _shot(**overrides: Any) -> dict[str, Any]:
+        shot: dict[str, Any] = {
+            "id": "s1",
+            "scene_path": "res://scenes/material_lighting_showcase.tscn",
+            "graphics_profile": "medium",
+        }
+        shot.update(overrides)
+        return shot
+
+    def test_valid_manifests_pass(self) -> None:
+        example = (
+            Path(__file__).resolve().parents[2]
+            / "visual_regression"
+            / "examples"
+            / "capture_suite_default.json"
+        )
+        ids = validate_capture_manifest(json.loads(example.read_text(encoding="utf-8")))
+        self.assertGreaterEqual(len(ids), 2)
+        self.assertEqual(
+            validate_capture_manifest({"shots": [self._shot(seed=1337.0)]}), ["s1"]
+        )
+
+    def test_invalid_manifests_are_rejected(self) -> None:
+        bad_manifests: list[Any] = [
+            {},
+            {"shots": []},
+            {"shots": ["x"]},
+            {"shots": [self._shot(), self._shot()]},
+            {"shots": [self._shot(), self._shot(id="s2", baseline_id="s1")]},
+            {"shots": [self._shot(id="../escape")]},
+            {"shots": [self._shot(id="a/b")]},
+            {"shots": [self._shot(graphics_profile="ultra")]},
+            {"shots": [self._shot(width=8)]},
+            {"shots": [self._shot(height=10000)]},
+            {"shots": [self._shot(seed="1337")]},
+            {"shots": [self._shot(capture_frame=True)]},
+            {"shots": [self._shot(warmup_frames=0)]},
+            {"shots": [self._shot(scene_path="/etc/passwd")]},
+        ]
+        for manifest in bad_manifests:
+            with (
+                self.subTest(manifest=manifest),
+                self.assertRaises(CaptureExecutionError),
+            ):
+                validate_capture_manifest(manifest)
 
 
 if __name__ == "__main__":

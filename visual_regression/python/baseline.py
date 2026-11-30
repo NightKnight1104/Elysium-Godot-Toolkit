@@ -16,7 +16,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import shutil
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -361,6 +362,12 @@ def create_or_update_baseline(
 ) -> BaselineMetadata:
     """Explicitly register or update a baseline image and its `.meta.json` manifest."""
     png_path, meta_path = baseline_paths(baseline_dir, baseline_id)
+    for target in (png_path, meta_path):
+        if target.is_symlink():
+            raise BaselineError(
+                "unsafe_path",
+                f"Baseline target '{target.name}' is a symlink; refusing to write through it.",
+            )
     if (png_path.exists() or meta_path.exists()) and not allow_update:
         raise BaselineError(
             "overwrite_prohibited",
@@ -376,10 +383,33 @@ def create_or_update_baseline(
         project_commit_sha=project_commit_sha,
         thresholds=thresholds,
     )
+    meta_bytes = (json.dumps(meta.to_dict(), indent=2) + "\n").encode("utf-8")
     if source_image.resolve() != png_path.resolve():
-        shutil.copyfile(source_image, png_path)
-    meta_path.write_text(json.dumps(meta.to_dict(), indent=2) + "\n", encoding="utf-8")
+        _atomic_write_bytes(png_path, source_image.read_bytes())
+    _atomic_write_bytes(meta_path, meta_bytes)
     return meta
+
+
+def _atomic_write_bytes(target: Path, payload: bytes) -> None:
+    """Write via a temp file in the same directory and os.replace (no partial files).
+
+    os.replace swaps the directory entry, so an existing symlink at `target` is replaced
+    rather than followed.
+    """
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_baseline_metadata(
@@ -387,6 +417,12 @@ def load_baseline_metadata(
 ) -> tuple[Path, BaselineMetadata]:
     """Load and cryptographically verify a baseline PNG and its `.meta.json`."""
     png_path, meta_path = baseline_paths(baseline_dir, baseline_id)
+    if png_path.is_symlink() or meta_path.is_symlink():
+        raise BaselineError(
+            "corrupted_baseline",
+            f"Baseline '{baseline_id}' PNG or metadata is a symlink; baselines must be "
+            "regular files inside the baseline directory.",
+        )
     if not png_path.is_file() or not meta_path.is_file():
         raise BaselineError(
             "missing_baseline",
@@ -408,6 +444,11 @@ def load_baseline_metadata(
         )
 
     meta = BaselineMetadata.from_dict(raw_meta)
+    if meta.baseline_id != sanitize_baseline_id(baseline_id):
+        raise BaselineError(
+            "corrupted_baseline",
+            f"Metadata file for '{baseline_id}' declares baseline_id '{meta.baseline_id}'.",
+        )
     actual_sha = compute_file_sha256(png_path)
     if actual_sha != meta.image_sha256:
         raise BaselineError(

@@ -17,6 +17,7 @@ from typing import Any, NoReturn
 
 from visual_regression.python.baseline import (
     BaselineError,
+    BaselineMetadata,
     create_or_update_baseline,
     load_baseline_metadata,
     sanitize_baseline_id,
@@ -111,6 +112,45 @@ def _load_json_dict(path: Path, label: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ImageComparisonError("invalid_config", f"{label} must be a JSON object.")
     return parsed
+
+
+def contained_capture_file(capture_dir: Path, raw: Any, label: str) -> Path:
+    """Resolve a summary-provided file name strictly inside `capture_dir`.
+
+    Only plain file names are accepted: no separators, no '..', no absolute paths, and
+    no symlinks, so a crafted capture_summary.json cannot point outside the capture.
+    """
+    if not isinstance(raw, str) or not raw or raw in (".", ".."):
+        raise ImageComparisonError("unsafe_path", f"{label} must be a file name.")
+    if "/" in raw or "\\" in raw or Path(raw).is_absolute():
+        raise ImageComparisonError(
+            "unsafe_path",
+            f"{label} '{raw}' must be a plain file name in the capture dir.",
+        )
+    candidate = capture_dir / raw
+    if candidate.is_symlink():
+        raise ImageComparisonError("unsafe_path", f"{label} '{raw}' is a symlink.")
+    root = capture_dir.resolve()
+    if candidate.resolve().parent != root:
+        raise ImageComparisonError(
+            "unsafe_path", f"{label} '{raw}' resolves outside the capture directory."
+        )
+    if not candidate.is_file():
+        raise ImageComparisonError("missing_file", f"{label} '{raw}' does not exist.")
+    return candidate
+
+
+def _shot_ids(shot: Any) -> tuple[str, str]:
+    """Return `(raw_id, safe_id)` for a summary shot entry or raise."""
+    if not isinstance(shot, dict):
+        raise ImageComparisonError("invalid_config", "Shot entry is not a JSON object.")
+    raw_id = shot.get("baseline_id") or shot.get("id", "")
+    if not isinstance(raw_id, str):
+        raise ImageComparisonError("invalid_config", "Shot id must be a string.")
+    try:
+        return raw_id, sanitize_baseline_id(raw_id)
+    except BaselineError as exc:
+        raise ImageComparisonError("invalid_config", exc.message) from exc
 
 
 def _build_comparison_config_from_args(
@@ -458,25 +498,51 @@ def _cmd_suite(args: argparse.Namespace) -> int:
         sys.stderr.write("ERROR: capture_summary.json contains no shots.\n")
         return EXIT_ERROR
 
-    entries: list[dict[str, Any]] = []
-    for shot in shots:
-        shot_id = str(shot.get("baseline_id") or shot.get("id", ""))
-        cand_png = capture_dir / str(shot.get("image_file", ""))
-        cand_meta_path = capture_dir / str(shot.get("meta_file", ""))
+    def _error_entry(entry_id: str, reason: str) -> dict[str, Any]:
+        return {
+            "id": entry_id,
+            "status": "execution_error",
+            "reasons": [reason],
+            "environment_summary": {},
+            "metrics": None,
+            "artifacts": {},
+        }
 
+    id_counts: dict[str, int] = {}
+    for shot in shots:
         try:
-            safe_id = sanitize_baseline_id(shot_id)
-        except BaselineError as exc:
+            sid = _shot_ids(shot)[1]
+        except ImageComparisonError:
+            continue
+        id_counts[sid] = id_counts.get(sid, 0) + 1
+
+    entries: list[dict[str, Any]] = []
+    captured_ids: set[str] = set()
+    for shot in shots:
+        try:
+            _raw_id, safe_id = _shot_ids(shot)
+        except ImageComparisonError as exc:
+            entries.append(_error_entry("invalid", exc.message))
+            continue
+        captured_ids.add(safe_id)
+        if id_counts.get(safe_id, 0) > 1:
             entries.append(
-                {
-                    "id": shot_id or "invalid",
-                    "status": "execution_error",
-                    "reasons": [exc.message],
-                    "environment_summary": {},
-                    "metrics": None,
-                    "artifacts": {},
-                }
+                _error_entry(
+                    safe_id,
+                    f"Shot id '{safe_id}' appears {id_counts[safe_id]} times in "
+                    "capture_summary.json; ids must be unique.",
+                )
             )
+            continue
+        try:
+            cand_png = contained_capture_file(
+                capture_dir, shot.get("image_file"), "image_file"
+            )
+            cand_meta_path = contained_capture_file(
+                capture_dir, shot.get("meta_file"), "meta_file"
+            )
+        except ImageComparisonError as exc:
+            entries.append(_error_entry(safe_id, exc.message))
             continue
 
         try:
@@ -571,10 +637,33 @@ def _cmd_suite(args: argparse.Namespace) -> int:
             )
         )
 
+    known_baselines = sorted(
+        f.name[: -len(".meta.json")] for f in args.baseline_dir.glob("*.meta.json")
+    )
+    not_captured = [bid for bid in known_baselines if bid not in captured_ids]
+    if args.require_all_baselines:
+        for bid in not_captured:
+            entries.append(
+                {
+                    "id": bid,
+                    "status": "missing_candidate",
+                    "reasons": [
+                        (
+                            "Baseline exists but no candidate shot was captured "
+                            "(--require-all-baselines)."
+                        )
+                    ],
+                    "environment_summary": {},
+                    "metrics": None,
+                    "artifacts": {},
+                }
+            )
+
     report = build_suite_report(
         title=args.title,
         entries=entries,
         metadata={
+            "baselines_not_captured": not_captured,
             "baseline_dir": sanitize_display_path(args.baseline_dir),
             "capture_engine": cap_summary.get("environment", {}).get("engine_version"),
             "capture_renderer": cap_summary.get("environment", {}).get(
@@ -605,31 +694,50 @@ def _cmd_baseline_create(args: argparse.Namespace) -> int:
                 "empty_capture", "No shots found in capture_summary.json."
             )
 
-        # Pre-check overwrite safety across all shots BEFORE writing any file
-        if not args.update_existing:
-            for shot in shots:
-                bid = sanitize_baseline_id(
-                    str(shot.get("baseline_id") or shot.get("id", ""))
-                )
-                if (args.baseline_dir / f"{bid}.png").exists() or (
-                    args.baseline_dir / f"{bid}.meta.json"
-                ).exists():
-                    raise BaselineError(
-                        "overwrite_prohibited",
-                        f"Baseline '{bid}' already exists. Pass --update-existing to overwrite.",
-                    )
-
-        created_ids: list[str] = []
+        # Validate every shot (ids, paths, metadata, overwrite safety) BEFORE writing.
+        capture_dir = args.capture_dir
+        planned: list[
+            tuple[str, Path, dict[str, Any], ComparisonThresholds | None]
+        ] = []
+        seen: set[str] = set()
         for shot in shots:
-            bid = sanitize_baseline_id(
-                str(shot.get("baseline_id") or shot.get("id", ""))
+            _, bid = _shot_ids(shot)
+            if bid in seen:
+                raise BaselineError(
+                    "duplicate_baseline_id",
+                    f"Shot id '{bid}' appears more than once in capture_summary.json.",
+                )
+            seen.add(bid)
+            img_path = contained_capture_file(
+                capture_dir, shot.get("image_file"), "image_file"
             )
-            img_path = args.capture_dir / str(shot.get("image_file", ""))
-            meta_path = args.capture_dir / str(shot.get("meta_file", ""))
+            meta_path = contained_capture_file(
+                capture_dir, shot.get("meta_file"), "meta_file"
+            )
             shot_meta = _load_json_dict(meta_path, "shot capture metadata")
             shot_th = thresholds
-            if shot_th is None and isinstance(shot.get("thresholds"), dict):
+            if shot_th is None and shot.get("thresholds") is not None:
                 shot_th = ComparisonThresholds.from_dict(shot["thresholds"])
+            if not args.update_existing and (
+                (args.baseline_dir / f"{bid}.png").exists()
+                or (args.baseline_dir / f"{bid}.meta.json").exists()
+            ):
+                raise BaselineError(
+                    "overwrite_prohibited",
+                    f"Baseline '{bid}' already exists. Pass --update-existing to overwrite.",
+                )
+            # Dry-run the metadata extraction so incomplete provenance writes nothing.
+            BaselineMetadata.from_capture_metadata(
+                baseline_id=bid,
+                capture_meta=shot_meta,
+                image_path=img_path,
+                project_commit_sha=args.commit_sha,
+                thresholds=shot_th,
+            )
+            planned.append((bid, img_path, shot_meta, shot_th))
+
+        created_ids: list[str] = []
+        for bid, img_path, shot_meta, shot_th in planned:
             create_or_update_baseline(
                 baseline_dir=args.baseline_dir,
                 baseline_id=bid,
@@ -863,6 +971,11 @@ def build_parser() -> SafeArgumentParser:
     p_suite.add_argument("--xvfb", action="store_true")
     p_suite.add_argument("--timeout", type=int, default=120)
     p_suite.add_argument("--allow-environment-mismatch", action="store_true")
+    p_suite.add_argument(
+        "--require-all-baselines",
+        action="store_true",
+        help="Fail (exit 2) when a baseline in --baseline-dir has no captured candidate",
+    )
     p_suite.add_argument("--strict-engine-version", action="store_true")
     p_suite.add_argument("--title", default="Elysium Visual Regression Suite Report")
     _add_threshold_and_mask_args(p_suite)

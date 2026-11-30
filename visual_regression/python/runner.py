@@ -33,6 +33,98 @@ class CaptureExecutionError(Exception):
     """Raised when Godot scene capture or renderer validation fails."""
 
 
+SAFE_SHOT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+GRAPHICS_PROFILES: tuple[str, ...] = ("low", "medium", "high")
+MIN_VIEWPORT_DIM: int = 16  # mirrors vr_capture_rig.gd
+MAX_VIEWPORT_DIM: int = 4096
+
+
+def _manifest_int(shot: dict[str, Any], key: str, lo: int, hi: int) -> None:
+    if key not in shot:
+        return
+    value = shot[key]
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+        raise CaptureExecutionError(
+            f"Shot '{shot.get('id')}': '{key}' must be an integer in [{lo}, {hi}], "
+            f"got {shot[key]!r} (Godot would otherwise clamp or coerce it silently)."
+        )
+
+
+def validate_capture_manifest(manifest: dict[str, Any]) -> list[str]:
+    """Validate a capture manifest before Godot runs; return ordered shot ids.
+
+    Rejects what the GDScript rig would otherwise accept silently: unsafe or duplicate
+    ids/baseline ids (file names are derived from them), unknown graphics profiles
+    (fall back to 'medium' settings while recording the unknown name), out-of-range
+    viewport sizes (clamped) and non-integer seed/frame values.
+    """
+    shots = manifest.get("shots") if isinstance(manifest, dict) else None
+    if not isinstance(shots, list) or not shots:
+        raise CaptureExecutionError(
+            "Capture manifest must contain a non-empty 'shots' array."
+        )
+    ids: list[str] = []
+    seen_ids: set[str] = set()
+    seen_baselines: set[str] = set()
+    for shot in shots:
+        if not isinstance(shot, dict):
+            raise CaptureExecutionError("Every manifest shot must be a JSON object.")
+        shot_id = shot.get("id")
+        baseline_id = shot.get("baseline_id", shot_id)
+        for label, value in (("id", shot_id), ("baseline_id", baseline_id)):
+            if (
+                not isinstance(value, str)
+                or ".." in value
+                or not SAFE_SHOT_ID_RE.fullmatch(value)
+            ):
+                raise CaptureExecutionError(
+                    f"Shot {label} {value!r} must match {SAFE_SHOT_ID_RE.pattern} without '..'."
+                )
+        assert isinstance(shot_id, str) and isinstance(baseline_id, str)
+        if shot_id in seen_ids or baseline_id in seen_baselines:
+            raise CaptureExecutionError(
+                f"Duplicate shot id/baseline_id '{shot_id}'/'{baseline_id}' in manifest; "
+                "captures would overwrite each other."
+            )
+        seen_ids.add(shot_id)
+        seen_baselines.add(baseline_id)
+        scene = shot.get("scene_path")
+        if not isinstance(scene, str) or not scene.startswith("res://"):
+            raise CaptureExecutionError(
+                f"Shot '{shot_id}': scene_path must be a res:// path."
+            )
+        profile = shot.get("graphics_profile", "medium")
+        if profile not in GRAPHICS_PROFILES:
+            raise CaptureExecutionError(
+                f"Shot '{shot_id}': unknown graphics_profile {profile!r}; "
+                f"expected one of {', '.join(GRAPHICS_PROFILES)}."
+            )
+        _manifest_int(shot, "width", MIN_VIEWPORT_DIM, MAX_VIEWPORT_DIM)
+        _manifest_int(shot, "height", MIN_VIEWPORT_DIM, MAX_VIEWPORT_DIM)
+        _manifest_int(shot, "seed", -(2**63), 2**63 - 1)
+        _manifest_int(shot, "warmup_frames", 1, 100_000)
+        _manifest_int(shot, "capture_frame", 0, 100_000)
+        ids.append(shot_id)
+    return ids
+
+
+def _contained_output_file(abs_out: Path, raw: Any, label: str) -> Path:
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or "/" in raw
+        or "\\" in raw
+        or raw in (".", "..")
+    ):
+        raise CaptureExecutionError(f"{label} {raw!r} is not a plain file name.")
+    path = abs_out / raw
+    if path.is_symlink() or path.resolve().parent != abs_out:
+        raise CaptureExecutionError(f"{label} {raw!r} escapes the output directory.")
+    return path
+
+
 def _run_isolated_process(
     command: list[str], profile_dir: Path, timeout_sec: int
 ) -> tuple[str, int | None, bool, float]:
@@ -126,6 +218,7 @@ def run_godot_capture(
         raise CaptureExecutionError(
             f"project.godot not found in {godot_project_dir.name}"
         )
+    expected_ids = validate_capture_manifest(capture_manifest)
 
     abs_out = output_dir.resolve()
     abs_out.mkdir(parents=True, exist_ok=True)
@@ -230,10 +323,21 @@ def run_godot_capture(
         shots = summary.get("shots", [])
         if not isinstance(shots, list) or len(shots) == 0:
             raise CaptureExecutionError("Capture summary reported zero captured shots.")
+        reported = int(matches[0][0])
+        summary_ids = [s.get("id") if isinstance(s, dict) else None for s in shots]
+        if reported != len(shots) or summary_ids != expected_ids:
+            raise CaptureExecutionError(
+                f"Capture summary does not match the manifest: expected ids "
+                f"{expected_ids}, summary ids {summary_ids}, VR_CAPTURE_OK shots={reported}."
+            )
 
         for shot in shots:
-            png_file = abs_out / str(shot.get("image_file", ""))
-            meta_file = abs_out / str(shot.get("meta_file", ""))
+            png_file = _contained_output_file(
+                abs_out, shot.get("image_file"), "image_file"
+            )
+            meta_file = _contained_output_file(
+                abs_out, shot.get("meta_file"), "meta_file"
+            )
             if not png_file.is_file() or png_file.stat().st_size < 128:
                 raise CaptureExecutionError(
                     f"Captured PNG missing or empty: {png_file.name}"

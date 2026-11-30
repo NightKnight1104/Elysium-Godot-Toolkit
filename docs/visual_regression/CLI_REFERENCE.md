@@ -101,6 +101,8 @@ elysium-python tools/run_visual_regression.py compare \
 
 Evaluates all shots in `--capture-dir` (or runs live Godot capture first when `--godot` and `--manifest` are supplied) against `--baseline-dir`, generating `report.json`, `report.html`, and `diffs/<shot_id>/*.png`.
 
+`image_file`/`meta_file` entries in `capture_summary.json` must be plain file names inside `--capture-dir` (no separators, `..`, absolute paths or symlinks); duplicate shot ids are reported as `execution_error`. Baselines in `--baseline-dir` without a captured candidate are listed under `metadata.baselines_not_captured`; `--require-all-baselines` turns them into failing `missing_candidate` entries (exit 2). `baseline-create` validates every shot (unique ids, contained paths, complete renderer/camera/seed/profile metadata) before writing anything and writes PNG/metadata atomically, never through symlinks. `capture` rejects manifests with unsafe or duplicate ids, unknown graphics profiles or out-of-range sizes/frames before starting Godot, and checks that the summary lists exactly the manifest shots.
+
 ```bash
 elysium-python tools/run_visual_regression.py suite \
   --baseline-dir evidence/baselines_fp \
