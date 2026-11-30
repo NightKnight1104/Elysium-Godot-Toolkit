@@ -181,7 +181,8 @@ func load_manifest_dict(manifest: Dictionary) -> Dictionary:
 		if parsed.has(cid):
 			errors.append("Duplicate chunk ID: " + cid)
 			continue
-		var rpath := str(entry.get("resource_path", ""))
+		var rpath_v: Variant = entry.get("resource_path", "")
+		var rpath := str(rpath_v) if typeof(rpath_v) == TYPE_STRING else ""
 		if not rpath.is_empty() and not is_safe_res_uri(rpath):
 			errors.append("Unsafe resource_path in %s: %s" % [cid, rpath])
 			continue
@@ -209,7 +210,7 @@ func clear_manifest() -> void:
 
 
 static func is_safe_res_uri(uri: String) -> bool:
-	if not uri.begins_with("res://") or uri.contains("\\") or uri.contains("\u0000"):
+	if not uri.begins_with("res://") or uri.contains("\\") or uri.find(char(0)) >= 0:
 		return false
 	var sub := uri.trim_prefix("res://")
 	if sub.is_empty():

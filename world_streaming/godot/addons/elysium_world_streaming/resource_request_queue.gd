@@ -159,6 +159,7 @@ func shutdown() -> void:
 		var tid := int(inf.get("task_id", -1))
 		if tid >= 0:
 			WorkerThreadPool.wait_for_task_completion(tid)
+			inf["task_id"] = -1
 
 	var drain_events: Array[Dictionary] = []
 	_collect_finished_tasks(drain_events)
