@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 from visual_regression.python.cli import EXIT_ERROR
 from visual_regression.python.cli import main as cli_main
 from visual_regression.python.metrics import (
@@ -17,6 +19,7 @@ from visual_regression.python.metrics import (
     ImageComparisonError,
     RectRegion,
     RegionTolerance,
+    compare_image_arrays,
     strict_json_loads,
 )
 
@@ -178,6 +181,56 @@ class MaskPathContainmentTests(unittest.TestCase):
     def test_mask_path_without_base_dir_is_rejected(self) -> None:
         with self.assertRaises(ImageComparisonError):
             ComparisonConfig.from_dict({"mask_path": "m.png"})
+
+
+class SsimMaskConsistencyTests(unittest.TestCase):
+    """Excluded pixels must not influence SSIM through the 11x11 window footprint."""
+
+    def test_changes_only_in_excluded_region_keep_ssim_at_one(self) -> None:
+        rng = np.random.default_rng(1)
+        ref = rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)
+        cand = ref.copy()
+        cand[:, 32:] = 255 - cand[:, 32:]
+        cfg = ComparisonConfig(
+            thresholds=ComparisonThresholds(min_ssim=0.99),
+            exclude_rois=(RectRegion(x=32, y=0, width=32, height=64, name="right"),),
+        )
+        metrics, *_ = compare_image_arrays(ref, cand, cfg)
+        self.assertEqual(metrics.mae, 0.0)
+        self.assertIsNotNone(metrics.ssim)
+        assert metrics.ssim is not None
+        self.assertAlmostEqual(metrics.ssim, 1.0, places=9)
+        self.assertTrue(metrics.passed, metrics.failure_reasons)
+
+    def test_changes_in_active_region_still_lower_ssim(self) -> None:
+        rng = np.random.default_rng(2)
+        ref = rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)
+        cand = ref.copy()
+        cand[:, :32] = 255 - cand[:, :32]
+        cfg = ComparisonConfig(
+            thresholds=ComparisonThresholds(min_ssim=0.99, max_changed_pixel_ratio=1.0),
+            exclude_rois=(RectRegion(x=32, y=0, width=32, height=64, name="right"),),
+        )
+        metrics, *_ = compare_image_arrays(ref, cand, cfg)
+        assert metrics.ssim is not None
+        self.assertLess(metrics.ssim, 0.5)
+        self.assertFalse(metrics.passed)
+
+    def test_no_fully_active_window_fails_requested_min_ssim(self) -> None:
+        ref = np.full((32, 32, 3), 100, dtype=np.uint8)
+        cand = ref.copy()
+        # Checkerboard exclusion: plenty of active pixels, but no clean 11x11 window.
+        rois = tuple(
+            RectRegion(x=x, y=0, width=1, height=32, name=f"c{x}")
+            for x in range(0, 32, 8)
+        )
+        cfg = ComparisonConfig(
+            thresholds=ComparisonThresholds(min_ssim=0.9), exclude_rois=rois
+        )
+        metrics, *_ = compare_image_arrays(ref, cand, cfg)
+        self.assertIsNone(metrics.ssim)
+        self.assertEqual(metrics.ssim_reason, "no_fully_active_11x11_window")
+        self.assertFalse(metrics.passed)
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ Let $I, J \in \{0, \dots, 255\}^{H \times W \times C}$ denote the reference and 
 7. **Structural Similarity Index (`ssim` in `[-1.0, 1.0]`):**
    Implements Wang, Bovik, Sheikh & Simoncelli (2004) with an $11 \times 11$ separable normalized Gaussian window ($\sigma = 1.5$, $\sum_{u,v} w_{u,v} = 1$), $L = 255.0$, $C_1 = (0.01 \cdot L)^2 = 6.5025$, $C_2 = (0.03 \cdot L)^2 = 58.5225$:
    $$\text{SSIM}_c(y, x) = \frac{(2\mu_I \mu_J + C_1)(2\sigma_{IJ} + C_2)}{(\mu_I^2 + \mu_J^2 + C_1)(\sigma_I^2 + \sigma_J^2 + C_2)}$$
-   averaged over valid interior window centers in $\Omega$ and across all $C$ channels. If $H < 11$, $W < 11$, or no valid interior window center lies in $\Omega$, `ssim` is reported honestly as `null` with an explicit `ssim_reason` (`"image_smaller_than_11x11_window"` or `"active_region_smaller_than_11x11_window"`).
+   averaged over the valid windows whose complete 11x11 footprint lies in $\Omega$ and across all $C$ channels, so excluded pixels never influence the score. If $H < 11$, $W < 11$, or no fully active 11x11 window exists, `ssim` is reported honestly as `null` with an explicit `ssim_reason` (`"image_smaller_than_11x11_window"` or `"no_fully_active_11x11_window"`); a configured `min_ssim` then fails the comparison.
 
 ---
 

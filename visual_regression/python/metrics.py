@@ -603,6 +603,25 @@ def _separable_valid_convolve2d(
     return np.tensordot(vert_windows, kernel, axes=([-1], [0]))
 
 
+def _fully_active_window_mask(
+    active_mask: NDArray[np.bool_], window: int
+) -> NDArray[np.bool_]:
+    """Valid-region map: True where the `window x window` block is entirely active."""
+    height, width = active_mask.shape
+    integral = np.zeros((height + 1, width + 1), dtype=np.int64)
+    integral[1:, 1:] = np.cumsum(
+        np.cumsum(active_mask.astype(np.int64), axis=0), axis=1
+    )
+    sums = (
+        integral[window:, window:]
+        - integral[:-window, window:]
+        - integral[window:, :-window]
+        + integral[:-window, :-window]
+    )
+    result: NDArray[np.bool_] = sums == window * window
+    return result
+
+
 def compute_ssim_masked(
     ref_arr: NDArray[np.uint8],
     cand_arr: NDArray[np.uint8],
@@ -613,10 +632,12 @@ def compute_ssim_masked(
     if height < SSIM_WINDOW_SIZE or width < SSIM_WINDOW_SIZE:
         return None, "image_smaller_than_11x11_window"
 
-    pad = SSIM_WINDOW_SIZE // 2
-    center_mask = active_mask[pad : height - pad, pad : width - pad]
+    # A window contributes only if all of its 11x11 pixels are active. Averaging the map
+    # over active *centres* (previous behaviour) let excluded pixels inside the window
+    # leak into the score, so masked-out changes could fail or mask a comparison.
+    center_mask = _fully_active_window_mask(active_mask, SSIM_WINDOW_SIZE)
     if not np.any(center_mask):
-        return None, "active_region_smaller_than_11x11_window"
+        return None, "no_fully_active_11x11_window"
 
     channel_scores: list[float] = []
     for ch in range(channels):
