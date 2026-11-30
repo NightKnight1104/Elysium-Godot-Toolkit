@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from pbr_materials.python.conventions import PbrMapSlot
 from pbr_materials.python.io_safety import PbrValidationError
@@ -14,6 +17,7 @@ from pbr_materials.python.processor import (
     extract_channel_from_image,
     invert_glossiness_to_roughness,
     pack_channels_to_image,
+    prepare_material_set,
     renormalize_normal_map,
     resample_pbr_map,
 )
@@ -167,6 +171,45 @@ class PackingNormalsAndResamplingTests(unittest.TestCase):
         self.assertLess(
             est["estimated_desktop_vram_bytes"], est["uncompressed_with_mipmaps_bytes"]
         )
+
+    def test_orm_bakes_scalar_metallic_roughness_when_maps_are_missing(self) -> None:
+        # ORMMaterial3D ignores scalar metallic/roughness, so they must land in the texture.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            Image.fromarray(np.full((8, 8), 180, dtype=np.uint8)).save(src / "m_ao.png")
+            Image.fromarray(np.full((8, 8), 40, dtype=np.uint8)).save(
+                src / "m_rough.png"
+            )
+
+            baked = prepare_material_set(
+                "m",
+                {PbrMapSlot.AO: src / "m_ao.png"},
+                root / "baked",
+                scalar_parameters={"metallic": 1.0, "roughness": 0.2},
+            )
+            orm = np.asarray(Image.open(root / "baked" / baked["textures"]["orm"]))
+            self.assertEqual(baked["material_type"], "ORMMaterial3D")
+            self.assertEqual(orm[0, 0].tolist(), [180, 51, 255])
+
+            mapped = prepare_material_set(
+                "m",
+                {
+                    PbrMapSlot.AO: src / "m_ao.png",
+                    PbrMapSlot.ROUGHNESS: src / "m_rough.png",
+                },
+                root / "mapped",
+                scalar_parameters={"roughness": 0.9},
+            )
+            orm = np.asarray(Image.open(root / "mapped" / mapped["textures"]["orm"]))
+            self.assertEqual(orm[0, 0].tolist(), [180, 40, 0])
+            self.assertTrue(
+                any(
+                    "'roughness'=0.9 not applied" in t
+                    for t in mapped["transformations"]
+                )
+            )
 
 
 if __name__ == "__main__":

@@ -485,6 +485,11 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
         pack_orm=not args.no_pack_orm,
         overwrite=args.overwrite_output,
         budget=budget,
+        scalar_parameters={
+            k: float(mat_params[k])
+            for k in ("metallic", "roughness")
+            if k in mat_params
+        },
     )
     out_resolved = args.output.resolve()
 

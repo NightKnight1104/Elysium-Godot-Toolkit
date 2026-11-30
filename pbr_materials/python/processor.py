@@ -442,8 +442,15 @@ def prepare_material_set(
     pack_orm: bool = True,
     overwrite: bool = False,
     budget: MemoryBudget | None = None,
+    scalar_parameters: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Prepare a complete Godot-ready PBR texture set into a separate safe output directory."""
+    """Prepare a complete Godot-ready PBR texture set into a separate safe output directory.
+
+    `scalar_parameters` may hold validated `metallic` / `roughness` values in `[0, 1]`.
+    `ORMMaterial3D` ignores these scalars and reads both values from the ORM texture only,
+    so a scalar is baked into the ORM channel when no per-texel map exists for it, and
+    reported as not applied when a map (or a pre-packed ORM texture) already defines it.
+    """
     safe_name = sanitize_identifier(material_name, "material_name")
     active_budget = budget or MemoryBudget()
     active_budget.validate()
@@ -566,20 +573,44 @@ def prepare_material_set(
             has_transparency = True
 
     # Pack separate AO / Roughness / Metallic into ORM when requested
+    scalars = scalar_parameters or {}
+    baked_scalars: set[str] = set()
     if pack_orm and PbrMapSlot.ORM not in loaded:
         has_any_arm = any(
             s in loaded
             for s in (PbrMapSlot.AO, PbrMapSlot.ROUGHNESS, PbrMapSlot.METALLIC)
         )
         if has_any_arm:
+            fill_values: dict[str, int] = {}
+            for role, role_slot in (
+                ("roughness", PbrMapSlot.ROUGHNESS),
+                ("metallic", PbrMapSlot.METALLIC),
+            ):
+                if role in scalars and role_slot not in loaded:
+                    fill_values[role] = round(scalars[role] * 255.0)
+                    baked_scalars.add(role)
             orm_packed, pack_notes = pack_channels_to_image(
                 ao=loaded.pop(PbrMapSlot.AO, None),
                 roughness=loaded.pop(PbrMapSlot.ROUGHNESS, None),
                 metallic=loaded.pop(PbrMapSlot.METALLIC, None),
                 preset="orm",
+                default_values_u8=fill_values or None,
             )
             loaded[PbrMapSlot.ORM] = orm_packed
             transformations.extend(pack_notes)
+            for role in sorted(baked_scalars):
+                transformations.append(
+                    f"Baked scalar parameter '{role}'={scalars[role]} into the ORM channel "
+                    "(ORMMaterial3D ignores scalar metallic/roughness)."
+                )
+
+    if PbrMapSlot.ORM in loaded:
+        for role in ("metallic", "roughness"):
+            if role in scalars and role not in baked_scalars:
+                transformations.append(
+                    f"Scalar parameter '{role}'={scalars[role]} not applied: ORMMaterial3D "
+                    f"reads {role} only from the ORM texture, which already defines it."
+                )
 
     output_textures: dict[str, str] = {}
     generated_records: list[dict[str, Any]] = []
