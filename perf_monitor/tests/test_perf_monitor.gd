@@ -34,6 +34,7 @@ func _run_all() -> void:
 	_test_percentile_edge_cases()
 	_test_ring_buffer_wraparound_and_resize()
 	_test_slow_frame_thresholds_and_epochs()
+	_test_sorted_window_counts_match_linear_counts()
 	_test_error_handling_and_invalid_inputs()
 	_test_csv_and_json_export()
 	await _test_scene_tree_lifecycle_and_renderer_match()
@@ -256,6 +257,27 @@ func _test_slow_frame_thresholds_and_epochs() -> void:
 	_check(slow_after_push["cumulative_frames_evaluated"] == 1, "new epoch evaluated 1 frame")
 	_check(monitor.get_total_frames_recorded() == 7, "total_frames_recorded incremented to 7")
 	monitor.free()
+
+
+func _test_sorted_window_counts_match_linear_counts() -> void:
+	# Review optimization (PR #4): binary-search window counts must equal the
+	# linear count, including samples exactly on a threshold and wrapped buffers.
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = 404
+	var thresholds: PackedFloat64Array = [8.0, 16.6667, 33.3333, 50.0]
+	for cap in [1, 7, 300]:
+		var rb: RefCounted = RingBufferScript.new(cap)
+		var empty_counts: Array = rb.compute_summary(thresholds)["window_counts"]
+		_check(empty_counts == [0, 0, 0, 0], "sorted counts: empty buffer gives zeros")
+		for i in range(cap * 3 + 2):
+			var v: float = thresholds[i % 4] if i % 5 == 0 else rng.randf_range(0.0, 60.0)
+			rb.push_sample_ms(v)
+			var counts: Array = rb.compute_summary(thresholds)["window_counts"]
+			for t in range(thresholds.size()):
+				_check(
+					int(counts[t]) == rb.count_above_threshold_ms(thresholds[t]),
+					"sorted counts: cap %d step %d threshold %d" % [cap, i, t]
+				)
 
 
 func _test_error_handling_and_invalid_inputs() -> void:

@@ -238,7 +238,7 @@ func get_percentile_ms(percentile: float) -> Variant:
 
 func get_snapshot() -> Dictionary:
 	var env: Dictionary = _collect_environment_info()
-	var ring_summary: Dictionary = _ring_buffer.compute_summary()
+	var ring_summary: Dictionary = _ring_buffer.compute_summary(_thresholds_ms)
 	var interval_metrics: Dictionary = {
 		"source": "monotonic_ticks_usec",
 		"has_samples": ring_summary["has_samples"],
@@ -266,12 +266,10 @@ func get_snapshot() -> Dictionary:
 	}
 
 	var thresholds_arr: Array[float] = []
-	var window_slow_arr: Array[int] = []
+	var window_slow_arr: Array[int] = ring_summary["window_counts"]
 	var cumulative_slow_arr: Array[int] = []
 	for i in range(_thresholds_ms.size()):
-		var threshold: float = _thresholds_ms[i]
-		thresholds_arr.append(threshold)
-		window_slow_arr.append(_ring_buffer.count_above_threshold_ms(threshold))
+		thresholds_arr.append(_thresholds_ms[i])
 		cumulative_slow_arr.append(_cumulative_slow_counts[i])
 
 	var viewport_timings: Dictionary = _collect_viewport_timings(env)

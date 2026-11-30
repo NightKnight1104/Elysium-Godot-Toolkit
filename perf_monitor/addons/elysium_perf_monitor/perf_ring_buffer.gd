@@ -123,9 +123,16 @@ func get_percentile_ms(percentile: float) -> Variant:
 	return compute_percentile_sorted(_scratch, percentile)
 
 
-func compute_summary() -> Dictionary:
+## Returns the window summary. When `thresholds_ms` is given, the result also
+## holds `window_counts` (samples strictly above each threshold), answered by
+## binary search on the already sorted scratch copy instead of extra O(n) passes.
+func compute_summary(thresholds_ms: PackedFloat64Array = PackedFloat64Array()) -> Dictionary:
 	if _count == 0:
+		var zero_counts: Array[int] = []
+		zero_counts.resize(thresholds_ms.size())
+		zero_counts.fill(0)
 		return {
+			"window_counts": zero_counts,
 			"has_samples": false,
 			"sample_count": 0,
 			"capacity": _capacity,
@@ -147,6 +154,13 @@ func compute_summary() -> Dictionary:
 	var p50_ms: float = compute_percentile_sorted(_scratch, 50.0)
 	var p95_ms: float = compute_percentile_sorted(_scratch, 95.0)
 	var p99_ms: float = compute_percentile_sorted(_scratch, 99.0)
+	var window_counts: Array[int] = []
+	for threshold in thresholds_ms:
+		if is_nan(threshold) or is_inf(threshold):
+			window_counts.append(0)
+		else:
+			# bsearch(before = false) returns the number of samples <= threshold.
+			window_counts.append(_count - _scratch.bsearch(threshold, false))
 
 	var current_fps: Variant = null
 	if _last_sample_ms > 0.0:
@@ -158,6 +172,7 @@ func compute_summary() -> Dictionary:
 		average_fps = 1000.0 / avg_ms
 
 	return {
+		"window_counts": window_counts,
 		"has_samples": true,
 		"sample_count": _count,
 		"capacity": _capacity,
@@ -191,13 +206,14 @@ static func compute_percentile_sorted(
 
 
 func _prepare_sorted_scratch() -> float:
-	if _scratch.size() != _count:
-		_scratch.resize(_count)
-	var sum_ms: float = 0.0
-	var oldest_idx: int = _head if _count == _capacity else 0
-	for i in range(_count):
-		var val: float = _samples[(oldest_idx + i) % _capacity]
-		_scratch[i] = val
-		sum_ms += val
+	# Native slice copies instead of a per-element GDScript loop; the order of the
+	# copy is irrelevant because the scratch buffer is sorted afterwards.
+	if _count == _capacity:
+		_scratch = _samples.duplicate()
+	else:
+		_scratch = _samples.slice(0, _count)
 	_scratch.sort()
+	var sum_ms: float = 0.0
+	for val in _scratch:
+		sum_ms += val
 	return sum_ms

@@ -54,6 +54,8 @@ Measured via `res://tests/benchmark_overhead.gd` (`20,000` steady-state `record_
 | `1000` | `1.06 µs` / `0.95 µs` | `378.0 µs` / `369.0 µs` | `48.4 µs` / `48.5 µs` | `29.48 µs` / `28.79 µs` (`0.18%` of `16.67 ms`) |
 | `3600` | `1.02 µs` / `0.92 µs` | `1329.2 µs` / `1222.9 µs` | `49.9 µs` / `48.7 µs` | `92.95 µs` / `85.69 µs` (`0.56%` of `16.67 ms`) |
 
+Independent review measurement (PR #4 round 2, same Linux container before/after, headless, CPU wall time, two runs each; absolute values depend on the machine and are not comparable with the table above): `get_snapshot()` at `fa34969` vs. after the sorted-scratch optimization — `w=300`: `65–70 µs` → `27–36 µs`; `w=1000`: `160–179 µs` → `42–55 µs`; `w=3600`: `502–586 µs` → `105–123 µs` (`4.6.3` and `4.7.2`). `record_frame_time_ms` is unchanged (`~0.4–0.8 µs`).
+
 ## Running the Standalone Demo, Benchmarks, and Tests
 
 From the repository root (after running `bash tools/setup_environment.sh`):

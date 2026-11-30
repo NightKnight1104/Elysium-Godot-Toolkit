@@ -107,3 +107,10 @@ Executed `res://tests/benchmark_overhead.gd` (`20,000` steady-state `record_fram
 - `godot-4.6.3` & `godot-4.7.2` `test_perf_monitor.gd` (unthrottled, without `--fixed-fps`) across **headless** (`--expect-renderer=dummy`), **Xvfb `gl_compatibility`** (`--expect-renderer=gl_compatibility`), and **Xvfb `forward_plus`** (`--expect-renderer=forward_plus`): **162/162 assertions passed** in all 6 engine/renderer runs, exit `0`, zero `ObjectDB` leaks.
 - `elysium-python -m ruff check`, `ruff format --check`, `mypy`: exit `0` (0 issues).
 - `elysium-python -m pytest -v`: **20 passed, 2 subtests passed**.
+
+## PR #4 Revision Round 2 — Independent Review Corrections (Claude, 2026-11-30)
+
+- Viewport timings: `RenderingServer` returns a placeholder `0.0` for the first drawn frames after measurement is enabled, and `gl_compatibility` never measures viewports. Both are now `null` (`viewport_timing_warming_up`), never a measured `0.0`.
+- `pause_when_tree_paused = false` had no effect with the default process mode; the monitor now defaults to `PROCESS_MODE_ALWAYS`.
+- `get_snapshot()`: native copy plus binary-search threshold counts on the sorted scratch buffer. Independent review measurement (PR #4 round 2, same Linux container before/after, headless, CPU wall time, two runs each; absolute values depend on the machine and are not comparable with the table above): `get_snapshot()` at `fa34969` vs. after the sorted-scratch optimization — `w=300`: `65–70 µs` → `27–36 µs`; `w=1000`: `160–179 µs` → `42–55 µs`; `w=3600`: `502–586 µs` → `105–123 µs` (`4.6.3` and `4.7.2`). `record_frame_time_ms` is unchanged (`~0.4–0.8 µs`).
+- Verification and limitations are recorded on PR #4 and the AI Teamboard (#2). No hardware GPU measurement was performed (Mesa `llvmpipe`/`Lavapipe` only).
