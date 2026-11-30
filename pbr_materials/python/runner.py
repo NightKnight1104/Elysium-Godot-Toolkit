@@ -34,6 +34,7 @@ PBR_BUILD_OK_RE = re.compile(
     r"^PBR_GODOT_OK mode=(headless_logic|rendered_preview) materials=(\d+) renderer=([^\s/]+)/([^\s]+)\s*$",
     re.MULTILINE,
 )
+RES_PREFIX_RE = re.compile(r"res://(?:[A-Za-z0-9_.-]+/?)*")
 PBR_GDTEST_OK_RE = re.compile(
     r"^PBR_TEST_SUMMARY passed=(\d+) failed=(\d+)\s*$", re.MULTILINE
 )
@@ -138,6 +139,15 @@ def run_godot_material_build(
     ):
         raise PbrValidationError(
             "invalid_renderer", f"Unsupported renderer: '{renderer}'."
+        )
+    if res_prefix_override is not None and (
+        not RES_PREFIX_RE.fullmatch(res_prefix_override)
+        or ".." in res_prefix_override.split("/")
+    ):
+        raise PbrValidationError(
+            "invalid_res_prefix",
+            "--godot-res-prefix must be a res:// path of [A-Za-z0-9_.-] segments "
+            "without '..' (it is written verbatim into the .tres).",
         )
     if render_preview and use_xvfb and not shutil.which("xvfb-run"):
         raise PbrValidationError(

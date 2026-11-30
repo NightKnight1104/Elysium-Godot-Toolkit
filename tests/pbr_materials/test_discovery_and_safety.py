@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,7 @@ from pbr_materials.python.io_safety import (
     require_int,
     resolve_contained_path,
 )
+from pbr_materials.python.runner import run_godot_material_build
 
 
 def _save_solid_png(
@@ -258,6 +260,20 @@ class DiscoveryAndSafetyTests(unittest.TestCase):
             except SystemExit as exc:
                 bad_rc = int(exc.code) if exc.code is not None else 2
             self.assertEqual(bad_rc, EXIT_TECHNICAL_ERROR)
+
+    def test_res_prefix_is_validated_before_it_reaches_the_tres(self) -> None:
+        # The prefix is substituted verbatim into ext_resource paths of the .tres.
+        for bad in ('res://a" id="9"]', "res://a/../b", "user://x", "res://a b"):
+            with self.subTest(prefix=bad), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(PbrValidationError) as ctx:
+                    run_godot_material_build(
+                        sys.executable,
+                        Path(tmp),
+                        {"material_name": "m"},
+                        Path(tmp) / "out",
+                        res_prefix_override=bad,
+                    )
+                self.assertEqual(ctx.exception.code, "invalid_res_prefix")
 
 
 if __name__ == "__main__":
