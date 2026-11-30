@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,13 @@ from typing import Any
 
 from PIL import Image, UnidentifiedImageError
 
-from visual_regression.python.metrics import ComparisonThresholds
+from visual_regression.python.metrics import (
+    ComparisonThresholds,
+    ImageComparisonError,
+    as_json_int,
+    strict_json_loads,
+)
+from visual_regression.python.runner import validate_renderer_environment
 
 BASELINE_SCHEMA_VERSION: int = 1
 REQUIRED_META_KEYS: tuple[str, ...] = (
@@ -34,6 +41,8 @@ REQUIRED_META_KEYS: tuple[str, ...] = (
     "resolution",
     "graphics_profile",
     "seed",
+    "warmup_frames",
+    "capture_frame",
     "engine_version",
     "engine_build_hash",
     "rendering_method",
@@ -54,6 +63,83 @@ class BaselineError(Exception):
         super().__init__(message)
         self.category = category
         self.message = message
+
+
+def _meta_str(data: dict[str, Any], key: str, category: str, label: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip() or value.strip() == "unknown":
+        raise BaselineError(
+            category, f"{label} field '{key}' must be a non-empty, known string."
+        )
+    return value
+
+
+def _meta_int(
+    data: dict[str, Any], key: str, category: str, label: str, minimum: int = 0
+) -> int:
+    value = as_json_int(data.get(key))
+    if value is None or value < minimum:
+        raise BaselineError(
+            category, f"{label} field '{key}' must be an integer >= {minimum}."
+        )
+    return value
+
+
+def _meta_bool(data: dict[str, Any], key: str, category: str, label: str) -> bool:
+    value = data.get(key)
+    if not isinstance(value, bool):
+        raise BaselineError(category, f"{label} field '{key}' must be a JSON boolean.")
+    return value
+
+
+def _meta_dict(
+    data: dict[str, Any], key: str, category: str, label: str
+) -> dict[str, Any]:
+    value = data.get(key)
+    if not isinstance(value, dict) or not value:
+        raise BaselineError(
+            category, f"{label} field '{key}' must be a non-empty JSON object."
+        )
+    return dict(value)
+
+
+def _values_match(a: Any, b: Any) -> bool:
+    """Deep equality for capture configuration; floats compare within 1e-4."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=1e-4)
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_values_match(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(
+            _values_match(x, y) for x, y in zip(a, b, strict=True)
+        )
+    return bool(a == b)
+
+
+def _validate_capture_environment(env: Any, category: str) -> dict[str, Any]:
+    """Fail closed unless the capture environment is complete and a real renderer."""
+    if not isinstance(env, dict):
+        raise BaselineError(category, "Capture metadata has no 'environment' object.")
+    for key in (
+        "engine_version",
+        "engine_build_hash",
+        "rendering_method",
+        "rendering_driver",
+        "os_name",
+        "video_adapter_name",
+    ):
+        _meta_str(env, key, category, "Capture environment")
+    _meta_bool(env, "is_software_renderer", category, "Capture environment")
+    if _meta_bool(env, "is_headless_or_dummy", category, "Capture environment"):
+        raise BaselineError(
+            category, "Capture environment is headless/dummy; not a rendered image."
+        )
+    renderer_errors = validate_renderer_environment(env, str(env["rendering_method"]))
+    if renderer_errors:
+        raise BaselineError(category, "; ".join(renderer_errors))
+    return env
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -105,6 +191,7 @@ class BaselineMetadata:
     project_commit_sha: str
     image_sha256: str
     thresholds: ComparisonThresholds
+    graphics_profile_settings: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +215,7 @@ class BaselineMetadata:
             "project_commit_sha": self.project_commit_sha,
             "image_sha256": self.image_sha256,
             "thresholds": self.thresholds.to_dict(),
+            "graphics_profile_settings": self.graphics_profile_settings,
         }
 
     @classmethod
@@ -143,44 +231,59 @@ class BaselineMetadata:
                 "corrupted_baseline",
                 f"Unsupported baseline schema_version: {data.get('schema_version')}",
             )
+        cat = "corrupted_baseline"
+        label = "Baseline metadata"
         res = data.get("resolution")
-        if not isinstance(res, dict) or "width" not in res or "height" not in res:
-            raise BaselineError(
-                "corrupted_baseline", "Invalid baseline resolution field."
-            )
-        sha = str(data["image_sha256"])
-        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
-            raise BaselineError(
-                "corrupted_baseline", "Invalid SHA-256 hex digest in metadata."
-            )
+        if not isinstance(res, dict):
+            raise BaselineError(cat, "Invalid baseline resolution field.")
+        width = _meta_int(res, "width", cat, label, minimum=1)
+        height = _meta_int(res, "height", cat, label, minimum=1)
+        sha = data["image_sha256"]
+        if (
+            not isinstance(sha, str)
+            or len(sha) != 64
+            or any(c not in "0123456789abcdef" for c in sha)
+        ):
+            raise BaselineError(cat, "Invalid SHA-256 hex digest in metadata.")
+        raw_id = data["baseline_id"]
+        if not isinstance(raw_id, str):
+            raise BaselineError(cat, "baseline_id must be a string.")
+        raw_th = data["thresholds"]
+        if not isinstance(raw_th, dict):
+            raise BaselineError(cat, "thresholds must be a JSON object.")
+        try:
+            thresholds = ComparisonThresholds.from_dict(raw_th)
+        except ImageComparisonError as exc:
+            raise BaselineError(cat, f"Invalid baseline thresholds: {exc}") from exc
+        settings = data.get("graphics_profile_settings")
+        if settings is not None and not isinstance(settings, dict):
+            raise BaselineError(cat, "graphics_profile_settings must be an object.")
+        commit = data["project_commit_sha"]
+        if not isinstance(commit, str) or not commit:
+            raise BaselineError(cat, "project_commit_sha must be a non-empty string.")
 
         return cls(
-            baseline_id=sanitize_baseline_id(str(data["baseline_id"])),
-            scene_path=str(data["scene_path"]),
-            camera_name=str(data["camera_name"]),
-            camera_config=(
-                dict(data["camera_config"])
-                if isinstance(data["camera_config"], dict)
-                else {}
-            ),
-            width=int(res["width"]),
-            height=int(res["height"]),
-            graphics_profile=str(data["graphics_profile"]),
-            seed=int(data["seed"]),
-            warmup_frames=int(data.get("warmup_frames", 0)),
-            capture_frame=int(data.get("capture_frame", 0)),
-            engine_version=str(data["engine_version"]),
-            engine_build_hash=str(data["engine_build_hash"]),
-            rendering_method=str(data["rendering_method"]),
-            rendering_driver=str(data["rendering_driver"]),
-            os_name=str(data["os_name"]),
-            gpu_or_adapter_name=str(data["gpu_or_adapter_name"]),
-            is_software_renderer=bool(data["is_software_renderer"]),
-            project_commit_sha=str(data["project_commit_sha"]),
+            baseline_id=sanitize_baseline_id(raw_id),
+            scene_path=_meta_str(data, "scene_path", cat, label),
+            camera_name=_meta_str(data, "camera_name", cat, label),
+            camera_config=_meta_dict(data, "camera_config", cat, label),
+            width=width,
+            height=height,
+            graphics_profile=_meta_str(data, "graphics_profile", cat, label),
+            seed=_meta_int(data, "seed", cat, label, minimum=-(2**63)),
+            warmup_frames=_meta_int(data, "warmup_frames", cat, label),
+            capture_frame=_meta_int(data, "capture_frame", cat, label),
+            engine_version=_meta_str(data, "engine_version", cat, label),
+            engine_build_hash=_meta_str(data, "engine_build_hash", cat, label),
+            rendering_method=_meta_str(data, "rendering_method", cat, label),
+            rendering_driver=_meta_str(data, "rendering_driver", cat, label),
+            os_name=_meta_str(data, "os_name", cat, label),
+            gpu_or_adapter_name=_meta_str(data, "gpu_or_adapter_name", cat, label),
+            is_software_renderer=_meta_bool(data, "is_software_renderer", cat, label),
+            project_commit_sha=commit,
             image_sha256=sha,
-            thresholds=ComparisonThresholds.from_dict(
-                data["thresholds"] if isinstance(data["thresholds"], dict) else {}
-            ),
+            thresholds=thresholds,
+            graphics_profile_settings=dict(settings) if settings is not None else None,
         )
 
     @classmethod
@@ -193,35 +296,52 @@ class BaselineMetadata:
         thresholds: ComparisonThresholds | None = None,
     ) -> BaselineMetadata:
         safe_id = sanitize_baseline_id(baseline_id)
-        if not image_path.is_file():
+        cat = "incomplete_capture_metadata"
+        label = "Capture metadata"
+        if not image_path.is_file() or image_path.is_symlink():
             raise BaselineError(
-                "missing_capture", f"Capture image not found: {image_path.name}"
+                "missing_capture",
+                f"Capture image not found or not a regular file: {image_path.name}",
             )
+        env = _validate_capture_environment(capture_meta.get("environment"), cat)
+        settings = capture_meta.get("graphics_profile_settings")
+        if settings is not None and not isinstance(settings, dict):
+            raise BaselineError(cat, "graphics_profile_settings must be an object.")
         with Image.open(image_path) as img:
             width, height = img.size
+        res = capture_meta.get("resolution")
+        if isinstance(res, dict) and (res.get("width"), res.get("height")) != (
+            width,
+            height,
+        ):
+            raise BaselineError(
+                cat,
+                f"Capture metadata resolution {res.get('width')}x{res.get('height')} "
+                f"disagrees with image {width}x{height}.",
+            )
         digest = compute_file_sha256(image_path)
-        env = capture_meta.get("environment", {})
         return cls(
             baseline_id=safe_id,
-            scene_path=str(capture_meta.get("scene_path", "")),
-            camera_name=str(capture_meta.get("camera_name", "default")),
-            camera_config=dict(capture_meta.get("camera_config", {})),
+            scene_path=_meta_str(capture_meta, "scene_path", cat, label),
+            camera_name=_meta_str(capture_meta, "camera_name", cat, label),
+            camera_config=_meta_dict(capture_meta, "camera_config", cat, label),
             width=width,
             height=height,
-            graphics_profile=str(capture_meta.get("graphics_profile", "medium")),
-            seed=int(capture_meta.get("seed", 0)),
-            warmup_frames=int(capture_meta.get("warmup_frames", 0)),
-            capture_frame=int(capture_meta.get("capture_frame", 0)),
-            engine_version=str(env.get("engine_version", "unknown")),
-            engine_build_hash=str(env.get("engine_build_hash", "unknown")),
-            rendering_method=str(env.get("rendering_method", "unknown")),
-            rendering_driver=str(env.get("rendering_driver", "unknown")),
-            os_name=str(env.get("os_name", "unknown")),
-            gpu_or_adapter_name=str(env.get("video_adapter_name", "unknown")),
-            is_software_renderer=bool(env.get("is_software_renderer", False)),
+            graphics_profile=_meta_str(capture_meta, "graphics_profile", cat, label),
+            seed=_meta_int(capture_meta, "seed", cat, label, minimum=-(2**63)),
+            warmup_frames=_meta_int(capture_meta, "warmup_frames", cat, label),
+            capture_frame=_meta_int(capture_meta, "capture_frame", cat, label),
+            engine_version=str(env["engine_version"]),
+            engine_build_hash=str(env["engine_build_hash"]),
+            rendering_method=str(env["rendering_method"]),
+            rendering_driver=str(env["rendering_driver"]),
+            os_name=str(env["os_name"]),
+            gpu_or_adapter_name=str(env["video_adapter_name"]),
+            is_software_renderer=bool(env["is_software_renderer"]),
             project_commit_sha=project_commit_sha,
             image_sha256=digest,
             thresholds=thresholds or ComparisonThresholds(),
+            graphics_profile_settings=dict(settings) if settings is not None else None,
         )
 
 
@@ -274,8 +394,8 @@ def load_baseline_metadata(
         )
 
     try:
-        raw_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw_meta = strict_json_loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise BaselineError(
             "corrupted_baseline",
             f"Failed to parse metadata for baseline '{baseline_id}': {exc}",
@@ -340,51 +460,75 @@ def verify_environment_compatibility(
     require_same_engine_version: bool = False,
     require_same_adapter_class: bool = True,
 ) -> list[str]:
-    """Return incompatibility reasons if candidate capture metadata mismatches the baseline."""
+    """Return incompatibility reasons; missing or malformed candidate fields fail closed.
+
+    Compared: renderer method/driver, software-renderer class, headless/dummy state,
+    scene, camera name and configuration, graphics profile and applied settings, RNG
+    seed, warmup and capture frame. The visual `variant` is intentionally not compared.
+    """
     reasons: list[str] = []
-    env = candidate_capture_meta.get("environment", {})
+    env = candidate_capture_meta.get("environment")
+    if not isinstance(env, dict):
+        return ["candidate metadata has no 'environment' object"]
 
-    cand_method = str(env.get("rendering_method", ""))
-    if cand_method and cand_method != baseline.rendering_method:
+    def check(label: str, cand: Any, base: Any, present: bool) -> None:
+        if not present:
+            reasons.append(f"candidate metadata is missing '{label}'")
+        elif not _values_match(cand, base):
+            reasons.append(f"{label} mismatch: baseline={base!r} vs candidate={cand!r}")
+
+    if env.get("is_headless_or_dummy") is not False:
         reasons.append(
-            f"rendering_method mismatch: baseline='{baseline.rendering_method}' vs "
-            f"candidate='{cand_method}'"
+            "candidate environment is headless/dummy or does not report "
+            "'is_headless_or_dummy': false"
         )
-
-    cand_driver = str(env.get("rendering_driver", ""))
-    if cand_driver and cand_driver != baseline.rendering_driver:
-        reasons.append(
-            f"rendering_driver mismatch: baseline='{baseline.rendering_driver}' vs "
-            f"candidate='{cand_driver}'"
+    check(
+        "rendering_method",
+        env.get("rendering_method"),
+        baseline.rendering_method,
+        "rendering_method" in env,
+    )
+    check(
+        "rendering_driver",
+        env.get("rendering_driver"),
+        baseline.rendering_driver,
+        "rendering_driver" in env,
+    )
+    if require_same_adapter_class:
+        sw = env.get("is_software_renderer")
+        check(
+            "is_software_renderer",
+            sw,
+            baseline.is_software_renderer,
+            isinstance(sw, bool),
         )
-
-    cand_profile = str(candidate_capture_meta.get("graphics_profile", ""))
-    if cand_profile and cand_profile != baseline.graphics_profile:
-        reasons.append(
-            f"graphics_profile mismatch: baseline='{baseline.graphics_profile}' vs "
-            f"candidate='{cand_profile}'"
+    for key, base_value in (
+        ("scene_path", baseline.scene_path),
+        ("camera_name", baseline.camera_name),
+        ("camera_config", baseline.camera_config),
+        ("graphics_profile", baseline.graphics_profile),
+        ("seed", baseline.seed),
+        ("warmup_frames", baseline.warmup_frames),
+        ("capture_frame", baseline.capture_frame),
+    ):
+        check(
+            key,
+            candidate_capture_meta.get(key),
+            base_value,
+            key in candidate_capture_meta,
         )
-
-    cand_cam = str(candidate_capture_meta.get("camera_name", ""))
-    if cand_cam and cand_cam != baseline.camera_name:
-        reasons.append(
-            f"camera_name mismatch: baseline='{baseline.camera_name}' vs candidate='{cand_cam}'"
+    if baseline.graphics_profile_settings is not None:
+        check(
+            "graphics_profile_settings",
+            candidate_capture_meta.get("graphics_profile_settings"),
+            baseline.graphics_profile_settings,
+            "graphics_profile_settings" in candidate_capture_meta,
         )
-
-    if require_same_adapter_class and "is_software_renderer" in env:
-        cand_sw = bool(env["is_software_renderer"])
-        if cand_sw != baseline.is_software_renderer:
-            reasons.append(
-                f"software_renderer mismatch: baseline={baseline.is_software_renderer} vs "
-                f"candidate={cand_sw}"
-            )
-
     if require_same_engine_version:
-        cand_ver = str(env.get("engine_version", ""))
-        if cand_ver and cand_ver != baseline.engine_version:
-            reasons.append(
-                f"engine_version mismatch: baseline='{baseline.engine_version}' vs "
-                f"candidate='{cand_ver}'"
-            )
-
+        check(
+            "engine_version",
+            env.get("engine_version"),
+            baseline.engine_version,
+            "engine_version" in env,
+        )
     return reasons

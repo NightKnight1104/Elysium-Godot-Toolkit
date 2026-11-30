@@ -5,15 +5,22 @@ Each test pins one reproduced finding so that it cannot silently return.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import numpy as np
 from PIL import Image
 
-from visual_regression.python.cli import EXIT_ERROR
+from visual_regression.python.baseline import (
+    BaselineError,
+    load_baseline_metadata,
+    verify_environment_compatibility,
+)
+from visual_regression.python.cli import EXIT_ERROR, EXIT_OK
 from visual_regression.python.cli import main as cli_main
 from visual_regression.python.metrics import (
     ComparisonConfig,
@@ -59,6 +66,12 @@ class StrictThresholdParsingTests(unittest.TestCase):
                 ComparisonThresholds.from_dict(payload)
         with self.assertRaises(ImageComparisonError):
             ComparisonThresholds.from_dict([1, 2])  # type: ignore[arg-type]
+
+    def test_integral_json_floats_are_accepted_as_integers(self) -> None:
+        # Godot's JSON writer emits integral numbers as floats (e.g. 3.0).
+        th = ComparisonThresholds.from_dict({"pixel_tolerance": 3.0})
+        self.assertEqual(th.pixel_tolerance, 3)
+        self.assertIsInstance(th.pixel_tolerance, int)
 
     def test_out_of_range_thresholds_are_rejected_on_parse(self) -> None:
         for payload in (
@@ -283,6 +296,215 @@ class MemoryBudgetTests(unittest.TestCase):
         for bad in (0, -1, 1.5, True, "1"):
             with self.assertRaises(ImageComparisonError, msg=repr(bad)):
                 ComparisonConfig.from_dict({"max_comparison_bytes": bad})
+
+
+def _complete_capture_meta(renderer: str = "gl_compatibility") -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "id": "shot_a",
+        "baseline_id": "shot_a",
+        "scene_path": "res://scenes/material_lighting_showcase.tscn",
+        "camera_name": "overview",
+        "camera_config": {"projection": "perspective", "fov": 50.0},
+        "resolution": {"width": 24, "height": 16},
+        "graphics_profile": "medium",
+        "graphics_profile_settings": {"profile": "medium", "msaa_3d": 1},
+        "seed": 1337,
+        "warmup_frames": 8,
+        "capture_frame": 0,
+        "variant": "baseline",
+        "environment": {
+            "engine_version": "4.7.2-stable (official)",
+            "engine_build_hash": "ed1daf0bf",
+            "os_name": "Linux",
+            "rendering_method": renderer,
+            "rendering_driver": "opengl3"
+            if renderer == "gl_compatibility"
+            else "vulkan",
+            "video_adapter_name": "llvmpipe",
+            "is_headless_or_dummy": False,
+            "is_software_renderer": True,
+        },
+    }
+
+
+def _write_capture(root: Path, meta: dict[str, Any], name: str = "cap") -> Path:
+    cap = root / name
+    cap.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (24, 16), (40, 80, 120)).save(cap / "shot_a.png")
+    (cap / "shot_a.capture.json").write_text(json.dumps(meta), encoding="utf-8")
+    (cap / "capture_summary.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "environment": meta.get("environment", {}),
+                "shots": [
+                    {
+                        "id": "shot_a",
+                        "baseline_id": "shot_a",
+                        "image_file": "shot_a.png",
+                        "meta_file": "shot_a.capture.json",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return cap
+
+
+class FailClosedMetadataTests(unittest.TestCase):
+    """Baseline creation and comparison must fail closed on incomplete provenance."""
+
+    def test_baseline_create_rejects_incomplete_or_dummy_environment(self) -> None:
+        mutations: list[tuple[str, Any]] = [
+            ("environment", None),
+            ("environment.rendering_method", None),
+            ("environment.rendering_driver", "unknown"),
+            ("environment.is_software_renderer", "false"),
+            ("environment.is_headless_or_dummy", True),
+            ("environment.rendering_driver", "opengl3:forward_plus"),
+            ("seed", "1337"),
+            ("capture_frame", None),
+            ("camera_config", {}),
+            ("graphics_profile", ""),
+            ("resolution", {"width": 99, "height": 16}),
+        ]
+        for path, value in mutations:
+            with self.subTest(field=path), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                meta = _complete_capture_meta()
+                target: dict[str, Any] = meta
+                parts = path.split(".")
+                for part in parts[:-1]:
+                    target = target[part]
+                if value is None:
+                    target.pop(parts[-1])
+                elif path == "environment.rendering_driver" and ":" in str(value):
+                    target["rendering_driver"] = "opengl3"
+                    target["rendering_method"] = "forward_plus"
+                else:
+                    target[parts[-1]] = value
+                cap = _write_capture(root, meta)
+                rc = cli_main(
+                    [
+                        "baseline-create",
+                        "--baseline-dir",
+                        str(root / "base"),
+                        "--capture-dir",
+                        str(cap),
+                    ]
+                )
+                self.assertEqual(rc, EXIT_ERROR)
+                self.assertFalse(any((root / "base").glob("*")))
+
+    def test_metadata_bool_strings_are_not_coerced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            base = root / "base"
+            self.assertEqual(
+                cli_main(
+                    [
+                        "baseline-create",
+                        "--baseline-dir",
+                        str(base),
+                        "--capture-dir",
+                        str(cap),
+                    ]
+                ),
+                EXIT_OK,
+            )
+            meta_path = base / "shot_a.meta.json"
+            raw = json.loads(meta_path.read_text(encoding="utf-8"))
+            raw["is_software_renderer"] = "false"
+            meta_path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(BaselineError) as ctx:
+                load_baseline_metadata(base, "shot_a")
+            self.assertEqual(ctx.exception.category, "corrupted_baseline")
+
+    def test_candidate_metadata_missing_or_mismatching_fields_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            base = root / "base"
+            cli_main(
+                [
+                    "baseline-create",
+                    "--baseline-dir",
+                    str(base),
+                    "--capture-dir",
+                    str(cap),
+                ]
+            )
+            _, meta = load_baseline_metadata(base, "shot_a")
+            self.assertEqual(
+                verify_environment_compatibility(meta, _complete_capture_meta()), []
+            )
+            self.assertTrue(verify_environment_compatibility(meta, {}))
+            for key, value in (
+                ("seed", 7),
+                ("capture_frame", 30),
+                ("warmup_frames", 1),
+                ("scene_path", "res://other.tscn"),
+                ("camera_config", {"projection": "perspective", "fov": 20.0}),
+                ("graphics_profile_settings", {"profile": "medium", "msaa_3d": 2}),
+            ):
+                cand = _complete_capture_meta()
+                cand[key] = value
+                with self.subTest(changed=key):
+                    reasons = verify_environment_compatibility(meta, cand)
+                    self.assertTrue(any(key in r for r in reasons), reasons)
+                cand = _complete_capture_meta()
+                cand.pop(key)
+                with self.subTest(missing=key):
+                    self.assertTrue(verify_environment_compatibility(meta, cand))
+            cand = _complete_capture_meta()
+            cand["environment"].pop("is_software_renderer")
+            self.assertTrue(verify_environment_compatibility(meta, cand))
+            cand = _complete_capture_meta()
+            cand["variant"] = "shader_regression"
+            self.assertEqual(verify_environment_compatibility(meta, cand), [])
+
+    def test_compare_against_baseline_requires_candidate_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cap = _write_capture(root, _complete_capture_meta())
+            base = root / "base"
+            cli_main(
+                [
+                    "baseline-create",
+                    "--baseline-dir",
+                    str(base),
+                    "--capture-dir",
+                    str(cap),
+                ]
+            )
+            common = [
+                "compare",
+                "--baseline-dir",
+                str(base),
+                "--baseline-id",
+                "shot_a",
+                "--candidate",
+                str(cap / "shot_a.png"),
+            ]
+            rc = cli_main([*common, "--output", str(root / "r1")])
+            self.assertEqual(rc, EXIT_ERROR)
+            report = json.loads(
+                (root / "r1" / "report.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["entries"][0]["status"], "incompatible_environment")
+            rc = cli_main(
+                [
+                    *common,
+                    "--candidate-meta",
+                    str(cap / "shot_a.capture.json"),
+                    "--output",
+                    str(root / "r2"),
+                ]
+            )
+            self.assertEqual(rc, EXIT_OK)
 
 
 if __name__ == "__main__":

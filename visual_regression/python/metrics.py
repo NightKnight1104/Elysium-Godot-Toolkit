@@ -49,11 +49,27 @@ def _cfg_error(name: str, expected: str, value: Any) -> ImageComparisonError:
     )
 
 
+def as_json_int(value: Any) -> int | None:
+    """Return the integer a JSON number denotes, or None.
+
+    JSON has no int/float distinction and Godot's JSON writer emits integral numbers
+    such as `3.0`; those are accepted. Bools, strings and fractional values are not.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
+
+
 def strict_int(value: Any, name: str) -> int:
-    """Return `value` if it is a real integer (bools and floats are rejected)."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    """Return `value` as int if it is an integral JSON number (bools are rejected)."""
+    out = as_json_int(value)
+    if out is None:
         raise _cfg_error(name, "an integer", value)
-    return value
+    return out
 
 
 def strict_float(value: Any, name: str) -> float:

@@ -331,6 +331,25 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             print(format_console_summary(report))
             return int(report["exit_code"])
 
+        if args.candidate_meta is None and not args.allow_environment_mismatch:
+            entry = {
+                "id": base_meta.baseline_id,
+                "status": "incompatible_environment",
+                "reasons": [
+                    (
+                        "--candidate-meta is required to verify renderer, camera, seed "
+                        "and graphics profile against the baseline (or pass "
+                        "--allow-environment-mismatch explicitly)."
+                    )
+                ],
+                "environment_summary": env_summary,
+                "metrics": None,
+                "artifacts": {},
+            }
+            report = build_suite_report("Visual Regression Comparison", [entry])
+            write_reports(report, out_dir)
+            print(format_console_summary(report))
+            return int(report["exit_code"])
         if args.candidate_meta is not None:
             try:
                 cand_meta = _load_json_dict(

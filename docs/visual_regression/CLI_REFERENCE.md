@@ -82,6 +82,8 @@ elysium-python tools/run_visual_regression.py baseline-validate \
 
 Compares `--candidate` against either `--reference <png>` or `--baseline-dir <dir> --baseline-id <id>`, producing `report.json`, `report.html`, and visual diff PNGs under `--output`.
 
+With `--baseline-dir`, `--candidate-meta <shot>.capture.json` is mandatory: renderer method/driver, software-renderer class, headless state, scene, camera name and configuration, graphics profile and applied settings, seed, warmup and capture frame must match the baseline. Missing or malformed fields fail closed as `incompatible_environment` (exit 2) unless `--allow-environment-mismatch` is passed explicitly.
+
 ```bash
 elysium-python tools/run_visual_regression.py compare \
   --reference evidence/baselines_fp/showcase_overview.png \
