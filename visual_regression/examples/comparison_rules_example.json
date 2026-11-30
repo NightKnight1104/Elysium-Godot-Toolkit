@@ -1,0 +1,32 @@
+{
+  "thresholds": {
+    "require_exact_match": false,
+    "pixel_tolerance": 3,
+    "max_changed_pixel_ratio": 0.015,
+    "max_mae": 1.2,
+    "max_rmse": 4.0,
+    "min_psnr_db": 36.0,
+    "min_ssim": 0.992
+  },
+  "exclude_rois": [
+    {
+      "name": "corner_status_badge",
+      "x": 0,
+      "y": 0,
+      "width": 48,
+      "height": 24
+    }
+  ],
+  "region_tolerances": [
+    {
+      "name": "glass_transparency_zone",
+      "x": 240,
+      "y": 70,
+      "width": 200,
+      "height": 160,
+      "pixel_tolerance": 4,
+      "max_changed_pixel_ratio": 0.02,
+      "max_mae": 1.5
+    }
+  ]
+}
