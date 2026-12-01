@@ -220,7 +220,7 @@ func _run_hops(
 	steps: Array, initial_domain: Dictionary, validators: Dictionary, step_ids: Array[String]
 ) -> Dictionary:
 	var cur_domain := initial_domain.duplicate(true)
-	var cur_encoded := serializer.encode_domain_value(cur_domain)["value"]
+	var cur_encoded: Variant = serializer.encode_domain_value(cur_domain)["value"]
 	for step_v in steps:
 		var step: Dictionary = step_v
 		var fn: Callable = step["transform"]

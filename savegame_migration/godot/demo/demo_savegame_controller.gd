@@ -7,6 +7,12 @@ var validators := {}
 
 
 func _ready() -> void:
+	ensure_initialized()
+
+
+func ensure_initialized() -> void:
+	if manager != null:
+		return
 	manager = ElysiumSavegameManager.new()
 	manager.name = "SavegameManager"
 	add_child(manager)
@@ -70,6 +76,7 @@ func setup_reference_schemas_and_migrations() -> void:
 
 
 func run_synthetic_workflow(temp_dir_global: String) -> Dictionary:
+	ensure_initialized()
 	manager.configure(temp_dir_global)
 	var sample_v1_path := ProjectSettings.globalize_path(
 		"res://demo/sample_saves/v1_legacy_flat.esav.json"

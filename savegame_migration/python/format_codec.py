@@ -486,15 +486,27 @@ def _validate_raw_json_bounds(node: Any, depth: int, lim: SaveLimits) -> None:
 
 
 def format_canonical_float(val: float) -> str:
-    """Format finite float into normalized scientific notation identical in Python and GDScript."""
+    """Format finite float into normalized 12-decimal scientific notation identical in Python and GDScript."""
     if not math.isfinite(val):
         raise SavegameError("non_finite_number", "Cannot canonicalize NaN/Infinity.")
-    f = 0.0 if val == 0.0 else float(val)
-    raw = f"{f:.14e}"
-    mant, exp_str = raw.split("e")
-    sign = "+" if not exp_str.startswith("-") else "-"
-    exp_int = abs(int(exp_str))
-    return f"{mant}e{sign}{exp_int:02d}"
+    if val == 0.0:
+        return "0.000000000000e+00"
+    sign_p = "-" if val < 0.0 else ""
+    av = abs(float(val))
+    exp_i = math.floor(math.log10(av))
+    scaled = av / (10.0**exp_i)
+    if scaled >= 10.0:
+        scaled /= 10.0
+        exp_i += 1
+    elif scaled < 1.0:
+        scaled *= 10.0
+        exp_i -= 1
+    mant = f"{scaled:.12f}"
+    if mant.startswith("10."):
+        mant = f"{1.0:.12f}"
+        exp_i += 1
+    esign = "-" if exp_i < 0 else "+"
+    return f"{sign_p}{mant}e{esign}{abs(exp_i):02d}"
 
 
 def canonical_json_string(value: Any) -> str:

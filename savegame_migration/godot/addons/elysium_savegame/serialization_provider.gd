@@ -183,13 +183,24 @@ func parse_strict_json(text: String) -> Dictionary:
 
 
 static func format_canonical_float(val: float) -> String:
-	var f := 0.0 if val == 0.0 else val
-	var raw := "%.14e" % f
-	var parts := raw.split("e")
-	if parts.size() != 2:
-		return raw
-	var sign_ch := "-" if parts[1].begins_with("-") else "+"
-	return "%se%s%02d" % [parts[0], sign_ch, absi(int(parts[1]))]
+	if val == 0.0:
+		return "0.000000000000e+00"
+	var sign_p := "-" if val < 0.0 else ""
+	var av: float = -val if val < 0.0 else val
+	var exp_i := int(floor(log(av) / log(10.0)))
+	var scaled := av / pow(10.0, float(exp_i))
+	if scaled >= 10.0:
+		scaled /= 10.0
+		exp_i += 1
+	elif scaled < 1.0:
+		scaled *= 10.0
+		exp_i -= 1
+	var mant := "%.12f" % scaled
+	if mant.begins_with("10."):
+		mant = "%.12f" % 1.0
+		exp_i += 1
+	var esign := "-" if exp_i < 0 else "+"
+	return "%s%se%s%02d" % [sign_p, mant, esign, absi(exp_i)]
 
 
 func _encode_array(arr: Array, depth: int) -> Dictionary:
@@ -251,7 +262,7 @@ func _pretty_emit(val: Variant, indent: int) -> String:
 		out = str(int(val))
 	elif t == TYPE_FLOAT:
 		var fv := 0.0 if float(val) == 0.0 else float(val)
-		var s := "%.16g" % fv
+		var s := JSON.stringify(fv)
 		if not s.contains(".") and not s.contains("e") and not s.contains("E"):
 			s += ".0"
 		out = s

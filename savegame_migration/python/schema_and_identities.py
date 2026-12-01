@@ -74,11 +74,13 @@ class StableIdentityRegistry:
         # Prevent alias cycles
         cur = target_id
         seen = {legacy_id}
-        while cur in self._aliases:
+        while True:
             if cur in seen:
                 raise SavegameError(
                     "alias_cycle_detected", f"Alias cycle involving '{legacy_id}'."
                 )
+            if cur not in self._aliases:
+                break
             seen.add(cur)
             cur = self._aliases[cur]
         self._aliases[legacy_id] = target_id
@@ -248,6 +250,19 @@ class SaveSchemaValidator:
                             code="legacy_resource_alias_used",
                             message=f"Legacy resource ID '{ref_val}' resolves to '{res_check['resolved_id']}'.",
                             remediation_hint="Run schema migration to rewrite legacy resource IDs.",
+                        )
+                    )
+                elif res_check["status"] == "removed_handled":
+                    findings.append(
+                        ValidationFinding(
+                            severity="info",
+                            path=ref_path,
+                            code="removed_resource_referenced",
+                            message=(
+                                f"Removed resource ID '{ref_val}' handled via strategy "
+                                f"'{res_check.get('strategy')}'."
+                            ),
+                            remediation_hint="Run schema migration to apply removed-resource policy.",
                         )
                     )
 

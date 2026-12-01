@@ -238,16 +238,17 @@ class SavegameStorageManager:
 
         slots_dir = pdir / "slots"
         if slots_dir.is_dir():
-            for tmp_f in sorted(slots_dir.glob("*.tmp.*")):
-                if tmp_f.is_symlink():
-                    raise SavegameSecurityError(
-                        "symlink_prohibited", f"Symlink '{tmp_f.name}'."
-                    )
-                cleaned_temps.append(tmp_f.name)
-                tmp_f.unlink(missing_ok=True)
-            for lock_f in sorted(pdir.glob(".lock_*")):
-                if str(lock_f.resolve()) not in _ACTIVE_IN_PROCESS_LOCKS:
-                    lock_f.unlink(missing_ok=True)
+            for pattern in ("*.tmp.*", ".*.tmp.*"):
+                for tmp_f in sorted(slots_dir.glob(pattern)):
+                    if tmp_f.is_symlink():
+                        raise SavegameSecurityError(
+                            "symlink_prohibited", f"Symlink '{tmp_f.name}'."
+                        )
+                    cleaned_temps.append(tmp_f.name)
+                    tmp_f.unlink(missing_ok=True)
+        for lock_f in sorted(pdir.glob(".lock_*")):
+            if str(lock_f.resolve()) not in _ACTIVE_IN_PROCESS_LOCKS:
+                lock_f.unlink(missing_ok=True)
 
         return {
             "cleaned_temp_files": cleaned_temps,

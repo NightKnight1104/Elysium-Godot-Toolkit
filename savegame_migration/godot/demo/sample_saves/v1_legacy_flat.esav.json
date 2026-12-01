@@ -44,7 +44,7 @@
       "slot_kind",
       "transaction_generation"
     ],
-    "sha256": "d1812726504eba829b7b7f9f8ae9f97bc3ab40e13eaf5420cc8a884dc01d9bd5",
+    "sha256": "e7a555b890e05a23147bdfa71b3c9dd60576d84251521dcb15d92d28a25ed883",
     "anti_tamper_disclaimer": "Detects accidental disk/transfer corruption only; unkeyed SHA-256 is NOT anti-cheat."
   }
 }

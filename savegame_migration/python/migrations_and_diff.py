@@ -583,7 +583,7 @@ def build_reference_validators(
                 "inventory": {
                     "type": "array",
                     "required": True,
-                    "max_items": 500,
+                    "max_items": 5000,
                     "items": {
                         "type": "object",
                         "fields": {
