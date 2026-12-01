@@ -1,0 +1,39 @@
+{
+  "format_version": "1.0.0",
+  "container_kind": "monolithic",
+  "schema_version": 3,
+  "game_version": "0.3.0",
+  "profile_id": "hero_profile",
+  "slot_id": "v3_modular_current",
+  "slot_kind": "manual",
+  "display_name": "Current Release Save (v3)",
+  "created_at_utc": "2026-01-01T00:00:00Z",
+  "modified_at_utc": "2026-01-01T00:00:00Z",
+  "transaction_generation": 3,
+  "module_versions": {
+    "character": 3,
+    "inventory": 3,
+    "world_state": 3
+  },
+  "custom_metadata": {},
+  "preview_image_relpath": null,
+  "module_digests": {},
+  "payload": {
+    "character": {
+      "player_name": "Astra",
+      "level": 12,
+      "xp_total": 11000,
+      "hp": 210,
+      "max_hp": 210
+    },
+    "inventory": {
+      "gold": 1840,
+      "items": [
+        {
+          "object_id": "inv_primary_001",
+          "resource_id": "item_iron_shortsword",
+          "quantity": 1
+        },
+        {
+          "object_id": "inv_consumable_002",
+          "resource_id": "item_

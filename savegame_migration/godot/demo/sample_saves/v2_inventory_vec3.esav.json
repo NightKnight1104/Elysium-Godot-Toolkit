@@ -1,0 +1,64 @@
+{
+  "format_version": "1.0.0",
+  "container_kind": "monolithic",
+  "schema_version": 2,
+  "game_version": "0.2.0",
+  "profile_id": "hero_profile",
+  "slot_id": "v2_inventory_vec3",
+  "slot_kind": "manual",
+  "display_name": "Beta Structured Save (v2)",
+  "created_at_utc": "2026-01-01T00:00:00Z",
+  "modified_at_utc": "2026-01-01T00:00:00Z",
+  "transaction_generation": 2,
+  "module_versions": {},
+  "custom_metadata": {},
+  "preview_image_relpath": null,
+  "module_digests": {},
+  "payload": {
+    "player_name": "Astra",
+    "level": 8,
+    "xp_total": 7000,
+    "gold": 950,
+    "world_position": {
+      "$type": "Vector3",
+      "x": 48.0,
+      "y": 4.5,
+      "z": -19.0
+    },
+    "inventory": [
+      {
+        "object_id": "inv_primary_001",
+        "resource_id": "wpn_rusty_sword",
+        "quantity": 1
+      },
+      {
+        "object_id": "inv_consumable_002",
+        "resource_id": "potion_obsolete_alpha",
+        "quantity": 3
+      }
+    ]
+  },
+  "integrity": {
+    "algorithm": "sha256-canonical-v1",
+    "covered_fields": [
+      "container_kind",
+      "created_at_utc",
+      "custom_metadata",
+      "display_name",
+      "format_version",
+      "game_version",
+      "modified_at_utc",
+      "module_digests",
+      "module_versions",
+      "payload",
+      "preview_image_relpath",
+      "profile_id",
+      "schema_version",
+      "slot_id",
+      "slot_kind",
+      "transaction_generation"
+    ],
+    "sha256": "ac7f30d64715e7bc4c9190db004ea554e74fbc39d2fd864e692b82acbffa1acc",
+    "anti_tamper_disclaimer": "Detects accidental disk/transfer corruption only; unkeyed SHA-256 is NOT anti-cheat."
+  }
+}
