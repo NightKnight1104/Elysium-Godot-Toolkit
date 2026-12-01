@@ -1,0 +1,114 @@
+---
+name: Savegame & Migration Toolkit CI
+
+"on":
+  push:
+    branches:
+      - main
+      - antigravity/toolkit-savegame-migration
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-savegame-qa:
+    name: Ubuntu 24.04 (Linters, Crash/Stress & Godot 4.6.3 / 4.7.2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Provision deterministic toolkit environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/setup_environment.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run Python, GDScript, Shell, Workflow & Markdown linters
+        shell: bash
+        run: |
+          set -euo pipefail
+          ruff check savegame_migration tests/savegame_migration \
+            tools/run_savegame_tests.py tools/run_savegame_benchmark.py
+          ruff format --check savegame_migration tests/savegame_migration \
+            tools/run_savegame_tests.py tools/run_savegame_benchmark.py
+          pytest_py="$(head -n 1 "$(command -v pytest)" | cut -c 3-)"
+          mypy --strict --python-executable "$pytest_py" \
+            savegame_migration tests/savegame_migration \
+            tools/run_savegame_tests.py tools/run_savegame_benchmark.py
+          gdformat --check savegame_migration/godot
+          gdlint savegame_migration/godot
+          shellcheck tools/setup_environment.sh
+          actionlint
+          yamllint -s .github/workflows/savegame-migration-ci.yml
+          markdownlint-cli2 "savegame_migration/README.md" \
+            "docs/savegame_migration/*.md" \
+            --config docs/savegame_migration/.markdownlint-cli2.jsonc
+
+      - name: Run fault-injection, crash, stress & Godot 4.6.3/4.7.2 tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/run_savegame_tests.py
+
+      - name: Run synthetic savegame benchmarks & CLI smoke checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/run_savegame_benchmark.py \
+            --output-dir artifacts/savegame_benchmarks \
+            --iterations 8
+          sample_dir="savegame_migration/godot/demo/sample_saves"
+          python3 savegame_migration/savegame_cli.py validate \
+            --file "$sample_dir/v3_modular_current.esav.json" \
+            --use-reference-schemas
+          python3 savegame_migration/savegame_cli.py migrate \
+            --input "$sample_dir/v1_legacy_flat.esav.json" \
+            --target-version 3 \
+            --dry-run
+
+      - name: Upload savegame benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: savegame-migration-benchmarks-linux
+          path: artifacts/savegame_benchmarks/
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows-fs-qa:
+    name: Windows NTFS (Atomic Replace, Reserved Names, Crash & Stress)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QA dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip pytest ruff mypy
+
+      - name: Run ruff, mypy --strict & Windows NTFS savegame tests
+        shell: bash
+        run: |
+          ruff check savegame_migration tests/savegame_migration \
+            tools/run_savegame_tests.py tools/run_savegame_benchmark.py
+          mypy --strict savegame_migration tests/savegame_migration \
+            tools/run_savegame_tests.py tools/run_savegame_benchmark.py
+          python tools/run_savegame_tests.py
