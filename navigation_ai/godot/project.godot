@@ -1,0 +1,20 @@
+; Engine configuration file.
+; Synthetic Navigation & AI Performance Toolkit Demo Project (MIT License)
+
+config_version=5
+
+[application]
+
+config/name="Elysium Navigation & AI Demo"
+config/description="Synthetic 3D multi-region, multi-level, chokepoint, crowd, AI-LOD, and stuck-recovery demonstration."
+run/main_scene="res://demo/demo_navigation_scene.tscn"
+config/features=PackedStringArray("4.6")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/elysium_navigation_ai/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
