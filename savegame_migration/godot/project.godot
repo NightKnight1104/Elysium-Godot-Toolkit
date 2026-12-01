@@ -1,0 +1,20 @@
+; Engine configuration file.
+; Synthetic Savegame & Migration Toolkit Demo Project (MIT License)
+
+config_version=5
+
+[application]
+
+config/name="Elysium Savegame & Migration Demo"
+config/description="Synthetic 3-schema (v1->v2->v3), modular save, backup, and crash-recovery demonstration."
+run/main_scene="res://demo/demo_savegame_scene.tscn"
+config/features=PackedStringArray("4.6")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/elysium_savegame/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
