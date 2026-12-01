@@ -27,7 +27,7 @@ func _initialize() -> void:
 	_configure_mode(_mode)
 
 
-func _physics_process(_delta: float) -> bool:
+func _process(_delta: float) -> bool:
 	var coord := _world.coordinator
 	if _phase == "sync_navmesh":
 		coord.world_manager.step(FIXED_DT)
@@ -44,7 +44,13 @@ func _physics_process(_delta: float) -> bool:
 	if _phase == "warmup":
 		_step_selected_mode(FIXED_DT, false)
 		_phase_frame += 1
-		if _phase_frame >= maxi(_warmup_frames, 1):
+		var min_w := maxi(_warmup_frames, 1)
+		var spawn_drained := (
+			_mode == "A"
+			or coord.path_scheduler.get_pending_count() == 0
+			or _phase_frame >= (min_w + 40)
+		)
+		if _phase_frame >= min_w and spawn_drained:
 			coord.diagnostics.reset()
 			_sim_tasks_measured = 0
 			_paths_computed_unbudgeted = 0

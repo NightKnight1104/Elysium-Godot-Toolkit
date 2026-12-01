@@ -292,9 +292,18 @@ func _validate_request_before_query(
 		_inc("path_results_stale_discarded")
 		verdict = "skipped"
 	elif not world_manager.readiness.is_map_query_ready(map_id):
+		var map_st := world_manager.readiness.get_map_state(map_id)
+		var actively_syncing := (
+			map_st
+			in [
+				ElysiumNavigationReadinessController.STATE_SYNC_PENDING,
+				ElysiumNavigationReadinessController.STATE_UPDATING,
+			]
+		)
 		var used_r := int(req["retries"])
-		if used_r < max_retries:
-			req["retries"] = used_r + 1
+		if actively_syncing or used_r < max_retries:
+			if not actively_syncing:
+				req["retries"] = used_r + 1
 			req["map_generation"] = world_manager.readiness.get_map_generation(map_id)
 			requeue_buffer.append(req)
 		else:

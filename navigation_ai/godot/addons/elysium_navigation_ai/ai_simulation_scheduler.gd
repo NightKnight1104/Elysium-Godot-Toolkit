@@ -48,16 +48,13 @@ func register_agent(
 ) -> void:
 	if agent_id.is_empty() or _agent_schedules.has(agent_id):
 		return
-	var tasks := (
-		enabled_tasks
-		if not enabled_tasks.is_empty()
-		else [
-			TASK_PERCEPTION,
-			TASK_TARGET_SELECTION,
-			TASK_STATE_TRANSITION,
-			TASK_PATH_REFRESH,
-		]
-	)
+	var default_tasks: Array[String] = [
+		TASK_PERCEPTION,
+		TASK_TARGET_SELECTION,
+		TASK_STATE_TRANSITION,
+		TASK_PATH_REFRESH,
+	]
+	var tasks: Array[String] = enabled_tasks if not enabled_tasks.is_empty() else default_tasks
 	var seed_val := phase_seed if phase_seed >= 0 else _deterministic_hash(agent_id)
 	var next_due := {}
 	for i in range(tasks.size()):

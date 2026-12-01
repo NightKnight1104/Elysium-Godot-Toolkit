@@ -175,7 +175,8 @@ func _spawn_synthetic_agents(seed_val: int) -> void:
 			if (i % 7 == 0)
 			else Vector3(rng.randf_range(16.0, 34.0), 0.0, -18.0 if (i % 2 == 0) else 18.0)
 		)
-		var groups: Array[String] = ["patrol_squad"] if (i < 8) else ["citizens"]
+		var groups: Array[String] = []
+		groups.append("patrol_squad" if (i < 8) else "citizens")
 		coordinator.register_managed_agent(
 			aid, MAP_MAIN, start_p, "standard_humanoid", cls, i < 16, null, groups
 		)
