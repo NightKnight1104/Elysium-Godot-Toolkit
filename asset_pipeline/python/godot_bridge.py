@@ -2,13 +2,21 @@
 
 Copies scanned resources into a temporary scratch workspace before invoking Godot in `--headless`
 mode so the user's repository is NEVER mutated by `.godot/` import caches, and inspects
-`PackedScene` via `SceneState` (never `.instantiate()`) so untrusted scene scripts do not run.
+`PackedScene` via `SceneState` (never `.instantiate()`).
+
+Loading a resource is not inert: Godot compiles built-in (embedded) scripts on load and runs
+their static initializers, and a project's `project.godot` can declare autoloads and editor
+plugins. The scratch workspace therefore (1) never reuses the scanned `project.godot`, (2) only
+receives files of known asset categories, and (3) excludes every native resource that embeds a
+script or cannot be screened for one (compressed binary resources). Excluded resources are
+reported in `skipped` with a reason instead of being loaded.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +34,34 @@ NATIVE_INSPECTABLE_CATEGORIES: frozenset[str] = frozenset(
         "godot_resource_binary",
     }
 )
+
+# Asset categories that may be copied into the scratch project. Anything else (scripts,
+# GDExtension manifests, native libraries, unknown files) is never handed to Godot.
+SCRATCH_COPYABLE_CATEGORIES: frozenset[str] = NATIVE_INSPECTABLE_CATEGORIES | frozenset(
+    {"model_3d", "gltf_buffer", "texture", "vector_svg", "godot_import"}
+)
+
+# Markers of executable content inside text (`.tscn`/`.tres`) or uncompressed binary
+# (`RSRC`) resources: built-in script resources and their source property.
+_EMBEDDED_SCRIPT_RE: re.Pattern[bytes] = re.compile(
+    rb"GDScript|CSharpScript|GDExtension|script/source"
+)
+_BINARY_RESOURCE_COMPRESSED_MAGIC: bytes = b"RSCC"
+
+_SCRATCH_PROJECT_GODOT: str = (
+    'config_version=5\n\n[application]\nconfig/name="AuditScratch"\n'
+)
+
+
+def screen_native_resource(path: Path) -> str | None:
+    """Return a skip reason if loading `path` in Godot could execute embedded code."""
+    data = path.read_bytes()
+    if data[:4] == _BINARY_RESOURCE_COMPRESSED_MAGIC:
+        return "compressed_binary_resource_not_screenable"
+    if _EMBEDDED_SCRIPT_RE.search(data):
+        return "embedded_script_not_loaded"
+    return None
+
 
 _HEADLESS_INSPECTOR_GDSCRIPT: str = """extends SceneTree
 
@@ -207,7 +243,7 @@ def inspect_native_godot_resources(
 ) -> dict[str, Any]:
     """Run isolated headless Godot inspection on native `.tscn`/`.scn`/`.tres`/`.res` resources."""
     resolved_bin = resolve_godot_binary(godot_bin)
-    target_paths = [
+    native_candidates = [
         e.relative_path
         for e in inventory.entries
         if e.category in NATIVE_INSPECTABLE_CATEGORIES and e.read_error is None
@@ -226,7 +262,19 @@ def inspect_native_godot_resources(
             "godot_version": None,
             "inspected_count": 0,
             "resources": {},
+            "skipped": {},
         }
+
+    reject_symlinks_in_chain(scan_root)
+
+    skipped: dict[str, str] = {}
+    target_paths: list[str] = []
+    for rel in native_candidates:
+        reason = screen_native_resource(scan_root / rel)
+        if reason is None:
+            target_paths.append(rel)
+        else:
+            skipped[rel] = reason
 
     if not target_paths:
         return {
@@ -236,27 +284,25 @@ def inspect_native_godot_resources(
             "godot_version": resolved_bin.name,
             "inspected_count": 0,
             "resources": {},
+            "skipped": skipped,
         }
-
-    reject_symlinks_in_chain(scan_root)
 
     with tempfile.TemporaryDirectory(prefix="elysium_asset_godot_") as tmp_dir:
         tmp_root = Path(tmp_dir)
         proj_copy = tmp_root / "project"
         proj_copy.mkdir(parents=True, exist_ok=True)
 
-        # Copy scanned files + `project.godot` if present without copying `.git` or mutating source
-        src_proj_file = scan_root / "project.godot"
-        if src_proj_file.is_file() and not src_proj_file.is_symlink():
-            shutil.copy2(src_proj_file, proj_copy / "project.godot")
-        else:
-            (proj_copy / "project.godot").write_text(
-                'config_version=5\n\n[application]\nconfig/name="AuditScratch"\n',
-                encoding="utf-8",
-            )
+        # Never reuse the scanned `project.godot`: its autoloads and editor plugins would run.
+        (proj_copy / "project.godot").write_text(
+            _SCRATCH_PROJECT_GODOT, encoding="utf-8"
+        )
 
         for entry in inventory.entries:
             if entry.read_error is not None:
+                continue
+            if entry.category not in SCRATCH_COPYABLE_CATEGORIES:
+                continue
+            if entry.relative_path in skipped:
                 continue
             src_f = scan_root / entry.relative_path
             dst_f = proj_copy / entry.relative_path
@@ -319,6 +365,7 @@ def inspect_native_godot_resources(
                 "godot_version": None,
                 "inspected_count": 0,
                 "resources": {},
+                "skipped": skipped,
             }
 
         payload = json.loads(out_path.read_text(encoding="utf-8"))
@@ -330,4 +377,5 @@ def inspect_native_godot_resources(
             "godot_version": payload.get("godot_version"),
             "inspected_count": len(res_map),
             "resources": res_map,
+            "skipped": skipped,
         }

@@ -283,6 +283,25 @@ def run_project_audit(
                         )
                     )
 
+        skip_reason = godot_report.get("skipped", {}).get(entry.relative_path)
+        if skip_reason is not None:
+            asset_findings.append(
+                _tag_finding(
+                    {
+                        "severity": "warning"
+                        if skip_reason == "embedded_script_not_loaded"
+                        else "info",
+                        "code": "native_inspection_skipped",
+                        "message": (
+                            f"Native Godot inspection skipped for '{entry.relative_path}' "
+                            f"({skip_reason}): loading it could execute embedded code."
+                        ),
+                    },
+                    "security",
+                    entry.relative_path,
+                )
+            )
+
         # Evaluate per-asset budget rules
         if entry.supported and entry.read_error is None:
             b_findings = evaluate_asset_budget(

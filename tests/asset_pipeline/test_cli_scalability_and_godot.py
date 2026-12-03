@@ -382,3 +382,86 @@ def test_godot_editor_plugin_and_panel_across_versions_and_renderers(
     assert (export_dir / "report.html").is_file()
     parsed = json.loads(exported_json.read_text(encoding="utf-8"))
     assert parsed["schema_version"] == "1.0.0"
+
+
+def test_native_resource_screening_rules(tmp_path: Path) -> None:
+    from asset_pipeline.python.godot_bridge import screen_native_resource
+
+    plain = tmp_path / "plain.tres"
+    plain.write_text('[gd_resource type="Resource" format=3]\n\n[resource]\n')
+    embedded = tmp_path / "embedded.tres"
+    embedded.write_text(
+        '[gd_resource type="Resource" format=3]\n\n'
+        '[sub_resource type="GDScript" id="s"]\nscript/source = "extends Resource"\n\n'
+        '[resource]\nscript = SubResource("s")\n'
+    )
+    compressed = tmp_path / "packed.scn"
+    compressed.write_bytes(b"RSCC" + b"\x00" * 32)
+    assert screen_native_resource(plain) is None
+    assert screen_native_resource(embedded) == "embedded_script_not_loaded"
+    assert (
+        screen_native_resource(compressed)
+        == "compressed_binary_resource_not_screenable"
+    )
+
+
+@pytest.mark.parametrize("godot_exe", ["godot-4.6.3", "godot-4.7.2"])
+def test_godot_bridge_never_executes_scanned_project_code(
+    godot_exe: str, tmp_path: Path
+) -> None:
+    """Negative regression: untrusted embedded scripts and autoloads must never run."""
+    resolved = shutil.which(godot_exe)
+    if resolved is None:
+        pytest.skip(f"{godot_exe} not installed in environment")
+
+    marker_dir = tmp_path / "markers"
+    marker_dir.mkdir()
+    static_marker = (marker_dir / "static_init.txt").as_posix()
+    autoload_marker = (marker_dir / "autoload.txt").as_posix()
+
+    proj = tmp_path / "untrusted"
+    proj.mkdir()
+    (proj / "project.godot").write_text(
+        'config_version=5\n\n[application]\nconfig/name="Untrusted"\n\n'
+        '[autoload]\nProbe="*res://probe_scene.tscn"\n',
+        encoding="utf-8",
+    )
+    (proj / "probe_item.tres").write_text(
+        '[gd_resource type="Resource" load_steps=2 format=3]\n\n'
+        '[sub_resource type="GDScript" id="s1"]\n'
+        'script/source = "extends Resource\n'
+        "static var _probe = _mark()\n"
+        "static func _mark():\n"
+        f'\tFileAccess.open(\\"{static_marker}\\", FileAccess.WRITE).store_string(\\"x\\")\n'
+        '\treturn 1\n"\n\n'
+        '[resource]\nscript = SubResource("s1")\n',
+        encoding="utf-8",
+    )
+    (proj / "probe_scene.tscn").write_text(
+        "[gd_scene load_steps=2 format=3]\n\n"
+        '[sub_resource type="GDScript" id="s1"]\n'
+        'script/source = "extends Node\n'
+        "func _init():\n"
+        f'\tFileAccess.open(\\"{autoload_marker}\\", FileAccess.WRITE).store_string(\\"x\\")\n'
+        '"\n\n'
+        '[node name="Probe" type="Node"]\nscript = SubResource("s1")\n',
+        encoding="utf-8",
+    )
+    (proj / "plain.tres").write_text(
+        '[gd_resource type="Resource" format=3]\n\n[resource]\n', encoding="utf-8"
+    )
+
+    rep = run_project_audit(proj, AuditConfig(godot_bin=resolved, require_godot=True))
+
+    assert not (marker_dir / "static_init.txt").exists()
+    assert not (marker_dir / "autoload.txt").exists()
+    assert rep["godot_inspection"]["available"] is True
+    # The script-free resource is still inspected natively.
+    assert rep["godot_inspection"]["inspected_count"] == 1
+    skipped = {
+        a["relative_path"]
+        for a in rep["assets"]
+        for f in a["findings"]
+        if f["code"] == "native_inspection_skipped"
+    }
+    assert skipped == {"probe_item.tres", "probe_scene.tscn"}

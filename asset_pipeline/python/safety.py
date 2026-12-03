@@ -421,8 +421,10 @@ def parse_safe_svg_metadata(path: Path, limits: AuditLimits) -> dict[str, Any]:
             f"SVG '{path.name}' ({size} B) exceeds max_svg_bytes ({limits.max_svg_bytes} B).",
         )
     raw_text = path.read_text(encoding="utf-8", errors="strict")
-    upper_head = raw_text[:8192].upper()
-    if "<!DOCTYPE" in upper_head or "<!ENTITY" in upper_head:
+    # Scan the whole (size-capped) document: a long comment or processing instruction
+    # before the prolog must not push a DOCTYPE/ENTITY declaration past the check.
+    upper_text = raw_text.upper()
+    if "<!DOCTYPE" in upper_text or "<!ENTITY" in upper_text:
         raise AssetSecurityError(
             "svg_dtd_entity_prohibited",
             f"SVG '{path.name}' contains prohibited DOCTYPE/ENTITY declarations.",

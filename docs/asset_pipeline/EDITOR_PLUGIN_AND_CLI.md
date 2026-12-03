@@ -19,7 +19,7 @@ The Editor Plugin registers an **Asset Audit** dock in Godot's bottom panel (`pl
 
 ### Editor Safety Guarantees
 
-- **Non-Instantiating Scene Inspection:** `PackedScene` assets are inspected exclusively via `SceneState` (`packed_scene.get_state()`), never `.instantiate()`. Untrusted `@tool` scripts attached to scene nodes are never executed during an audit.
+- **Non-Instantiating Scene Inspection:** `PackedScene` assets are inspected exclusively via `SceneState` (`packed_scene.get_state()`), never `.instantiate()`. The plugin works on the project that is already open in the editor and is not a sandbox for untrusted content; audit untrusted asset packs with the CLI first (see the security model).
 - **Read-Only `res://` Boundary:** The plugin never modifies, re-imports, or deletes project assets.
 
 ---
@@ -122,4 +122,4 @@ python3 tools/run_asset_pipeline.py report \
 ## 3. Headless CI Without Godot vs. With Godot
 
 - **Python-Only Headless Mode (default when `--godot-bin` is omitted):** Fully inspects `.glb`, `.gltf`, `.png`, `.jpg`/`.jpeg`, `.webp`, `.svg`, `.import`, text `.tscn`/`.tres` dependencies, LODs, budgets, and provenance. Binary Godot `.res`/`.scn` geometry fields are honestly marked `"measurement_precision": "unavailable"` with `"reason": "godot_binary_not_configured"`.
-- **Native Godot Headless Bridge (`--godot-bin godot-4.6.3 --require-godot`):** Copies scanned files into an isolated temporary directory, runs `godot --headless --import` followed by `SceneState`/`Mesh`/`ResourceLoader` inspection, and populates exact metrics for native Godot binary and scene resources without creating `.godot/` artifacts in your working tree.
+- **Native Godot Headless Bridge (`--godot-bin godot-4.6.3 --require-godot`):** Copies scanned files into an isolated temporary directory, runs `godot --headless --import` followed by `SceneState`/`Mesh`/`ResourceLoader` inspection, and populates exact metrics for native Godot binary and scene resources without creating `.godot/` artifacts in your working tree. The scanned `project.godot` is never reused, and resources that embed scripts (or compressed binary resources that cannot be screened) are skipped with a `native_inspection_skipped` finding, so untrusted code is not executed.

@@ -217,9 +217,15 @@ def _load_gltf_buffers(
                 loaded.append(None)
                 continue
             try:
-                rel_from_asset = (
-                    (asset_dir / uri).resolve().relative_to(scan_root.resolve())
-                )
+                try:
+                    rel_from_asset = (
+                        (asset_dir / uri).resolve().relative_to(scan_root.resolve())
+                    )
+                except ValueError as exc:
+                    raise AssetSecurityError(
+                        "path_traversal_detected",
+                        f"Buffer {idx} URI escapes the authorized scan root.",
+                    ) from exc
                 buf_path = resolve_contained_path(
                     scan_root, rel_from_asset, must_exist=True
                 )
@@ -386,12 +392,46 @@ def _expand_triangles(
     return None
 
 
+_MALFORMED_STRUCTURE_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    TypeError,
+    OverflowError,
+    AttributeError,
+    KeyError,
+    IndexError,
+    RecursionError,
+    struct.error,
+)
+
+
 def inspect_gltf_or_glb(
     path: Path,
     scan_root: Path,
     limits: AuditLimits | None = None,
 ) -> dict[str, Any]:
-    """Inspect a `.glb` or `.gltf` asset safely, distinguishing exact vs unavailable metrics."""
+    """Inspect a `.glb` or `.gltf` asset safely, distinguishing exact vs unavailable metrics.
+
+    Untrusted files can carry wrongly typed fields (strings or non-finite numbers where
+    integers are expected, scalars where objects are expected). Such structural errors are
+    reported as a per-file `corrupted_gltf` error instead of aborting the whole audit. The
+    message deliberately omits the raw exception text so no host paths leak into reports.
+    """
+    try:
+        return _inspect_gltf_or_glb_impl(path, scan_root, limits)
+    except AssetPipelineError:
+        raise
+    except _MALFORMED_STRUCTURE_ERRORS as exc:
+        raise AssetPipelineError(
+            "corrupted_gltf",
+            f"Structurally invalid glTF data in '{path.name}' ({type(exc).__name__}).",
+        ) from exc
+
+
+def _inspect_gltf_or_glb_impl(
+    path: Path,
+    scan_root: Path,
+    limits: AuditLimits | None = None,
+) -> dict[str, Any]:
     active_limits = limits or AuditLimits()
     active_limits.validate()
     reject_symlinks_in_chain(path)

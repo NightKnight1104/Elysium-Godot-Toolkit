@@ -10,7 +10,7 @@ The toolkit never fabricates geometry or memory numbers. Every metric carries an
 | `.png`, `.jpg`, `.jpeg`, `.webp` | `texture` | `"exact"` disk & decoded RAM; `"estimated"` GPU VRAM | Same | Optional bounded RGBA SHA-256 + 64-bit `dHash` pixel fingerprint (`--pixel-fingerprints`). |
 | `.svg` | `vector_svg` | `"exact"` disk & XML bounds; `"unavailable_vector_until_rasterized"` RAM | Same | Blocks `<!DOCTYPE` / `<!ENTITY` expansion and flags `<script>`. |
 | `.tscn`, `.tres` | `godot_scene`, `godot_resource_text` | Static `ext_resource`, `uid://`, `res://`, cycle & case-sensitivity graph | Adds native `SceneState` & `Mesh` exact counts | Never calls `PackedScene.instantiate()`. |
-| `.res`, `.scn`, `.mesh`, `.material` | `godot_resource_binary`, `godot_scene_binary` | `"unavailable"` (`godot_binary_not_configured`) | `"exact"` via `ResourceLoader` + `Mesh` / `SceneState` | Honest unavailability when Godot is absent. |
+| `.res`, `.scn`, `.mesh`, `.material` | `godot_resource_binary`, `godot_scene_binary` | `"unavailable"` (`godot_binary_not_configured`) | `"exact"` via `ResourceLoader` + `Mesh` / `SceneState` | Honest unavailability when Godot is absent. Compressed (`RSCC`) or script-embedding resources are skipped (`native_inspection_skipped`). |
 | `.import` | `godot_import` | `"exact"` INI `[remap]`, `[deps]`, `[params]` audit | Same | Checks missing source files, mipmaps, VRAM compression mode, and normal-map flags. |
 | Other extensions | `unsupported` | Inventory SHA-256 + `unsupported_asset_format` warning | Same | Explicitly counted and reported; never silently dropped. |
 
