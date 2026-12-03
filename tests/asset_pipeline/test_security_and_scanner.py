@@ -256,3 +256,65 @@ def test_scanner_limits_determinism_duplicates_and_incremental_cache(
         scan_asset_directory(
             root, options=ScanOptions(limits=AuditLimits(max_recursion_depth=2))
         )
+
+
+def test_svg_doctype_after_long_prolog_comment_rejected(tmp_path: Path) -> None:
+    # A comment longer than any fixed-size head window must not hide a DOCTYPE/ENTITY block.
+    padded = tmp_path / "padded.svg"
+    padded.write_text(
+        '<?xml version="1.0"?>\n<!--' + "x" * 20_000 + "-->\n"
+        '<!DOCTYPE svg [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
+        "<title>&b;</title></svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssetSecurityError):
+        parse_safe_svg_metadata(padded, AuditLimits())
+
+
+@pytest.mark.parametrize(
+    ("gltf_body", "expected_code"),
+    [
+        (
+            '{"asset":{"version":"2.0"},"buffers":[{"byteLength":"abc"}]}',
+            "corrupted_gltf",
+        ),
+        (
+            '{"asset":{"version":"2.0"},"buffers":[{"byteLength":1e400}]}',
+            "corrupted_gltf",
+        ),
+        (
+            (
+                '{"asset":{"version":"2.0"},'
+                '"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],'
+                '"accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":1}],'
+                '"bufferViews":[7],'
+                '"buffers":[{"byteLength":12,'
+                '"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAA"}]}'
+            ),
+            "corrupted_gltf",
+        ),
+        (
+            (
+                '{"asset":{"version":"2.0"},'
+                '"buffers":[{"byteLength":4,"uri":"../../outside.bin"}]}'
+            ),
+            "path_traversal_detected",
+        ),
+    ],
+)
+def test_malformed_gltf_fields_become_findings_not_crashes(
+    tmp_path: Path, gltf_body: str, expected_code: str
+) -> None:
+    from asset_pipeline.python.audit_engine import AuditConfig, run_project_audit
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (tmp_path / "outside.bin").write_bytes(b"\x00" * 4)
+    (proj / "bad.gltf").write_text(gltf_body, encoding="utf-8")
+    rep = run_project_audit(proj, AuditConfig(godot_bin=""))
+    codes = {f["code"] for a in rep["assets"] for f in a["findings"]}
+    assert expected_code in codes
+    assert rep["summary"]["passed"] is False
+    # No raw exception text (which may carry absolute host paths) in the report.
+    assert str(tmp_path) not in json.dumps(rep)
