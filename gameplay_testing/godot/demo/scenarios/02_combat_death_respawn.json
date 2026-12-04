@@ -1,0 +1,51 @@
+{
+  "scenario_id": "02_combat_death_respawn",
+  "schema_version": "1.0.0",
+  "name": "Combat Fatal Damage, Death State & Clean Respawn Transitions",
+  "tags": ["combat", "core", "state_machine"],
+  "seed": 202,
+  "timeout_sec": 10.0,
+  "steps": [
+    {
+      "step_id": "c01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "c02_pickup_keep_item",
+      "type": "execute_action",
+      "params": {"action_id": "pickup_item", "item_id": "iron_blade"}
+    },
+    {
+      "step_id": "c03_fatal_hit",
+      "type": "execute_action",
+      "params": {"action_id": "apply_fatal_damage"}
+    },
+    {
+      "step_id": "c04_assert_dead_hp_zero",
+      "type": "assert_state",
+      "params": {"key": "attributes.hp", "op": "approx", "expected": 0.0, "tolerance": 0.001}
+    },
+    {
+      "step_id": "c05_respawn",
+      "type": "execute_action",
+      "depends_on": "c03_fatal_hit",
+      "params": {"action_id": "respawn_player"}
+    },
+    {
+      "step_id": "c06_assert_alive_state",
+      "type": "assert_state",
+      "params": {"key": "player_state", "op": "equals", "expected": "ALIVE"}
+    },
+    {
+      "step_id": "c07_assert_hp_restored",
+      "type": "assert_state",
+      "params": {"key": "attributes.hp", "op": "equals", "expected": 100.0}
+    },
+    {
+      "step_id": "c08_expect_death_then_respawn",
+      "type": "expect_event",
+      "params": {"mode": "in_order", "ordered_events": ["player_died", "player_respawned"]}
+    }
+  ]
+}

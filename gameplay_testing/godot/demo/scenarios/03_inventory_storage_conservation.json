@@ -1,0 +1,47 @@
+{
+  "scenario_id": "03_inventory_storage_conservation",
+  "schema_version": "1.0.0",
+  "name": "Lossless & Duplication-Free Inventory <-> Storage Container Transfers",
+  "tags": ["inventory", "storage", "core"],
+  "seed": 303,
+  "timeout_sec": 10.0,
+  "steps": [
+    {
+      "step_id": "i01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "i02_gather_herb",
+      "type": "execute_action",
+      "params": {"action_id": "gather_resource", "item_id": "sunleaf_herb", "resource_id": "herb_node_01"}
+    },
+    {
+      "step_id": "i03_deposit_herb",
+      "type": "execute_action",
+      "depends_on": "i02_gather_herb",
+      "params": {"action_id": "deposit_to_container", "item_id": "sunleaf_herb"}
+    },
+    {
+      "step_id": "i04_assert_disjoint_after_deposit",
+      "type": "assert_state",
+      "params": {"key": "inventory", "op": "disjoint_sets", "other_key": "storage_chest"}
+    },
+    {
+      "step_id": "i05_withdraw_herb",
+      "type": "execute_action",
+      "depends_on": "i03_deposit_herb",
+      "params": {"action_id": "withdraw_from_container", "item_id": "sunleaf_herb"}
+    },
+    {
+      "step_id": "i06_assert_back_in_inventory",
+      "type": "assert_state",
+      "params": {"key": "inventory", "op": "contains", "item": "sunleaf_herb"}
+    },
+    {
+      "step_id": "i07_assert_removed_from_chest",
+      "type": "assert_state",
+      "params": {"key": "storage_chest", "op": "not_contains", "item": "sunleaf_herb"}
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+; Engine configuration file.
+; Stand-alone Godot 4 project for the Elysium Automated Gameplay Testing Toolkit.
+
+config_version=5
+
+[application]
+
+config/name="Elysium Gameplay Testing Toolkit Demo"
+run/main_scene="res://demo/zone_a_courtyard.tscn"
+config/features=PackedStringArray("4.6")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/elysium_gameplay_testing/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
