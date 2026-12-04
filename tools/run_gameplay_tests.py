@@ -23,7 +23,9 @@ def main(argv: list[str] | None = None) -> int:
 
     env = dict(os.environ)
     prev_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{prev_pp}" if prev_pp else str(repo_root)
+    env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{prev_pp}" if prev_pp else str(repo_root)
+    )
     proc = subprocess.run(cmd, cwd=str(repo_root), env=env, check=False)
     return int(proc.returncode)
 

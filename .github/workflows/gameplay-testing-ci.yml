@@ -1,0 +1,160 @@
+---
+name: Gameplay Testing Toolkit CI
+
+"on":
+  push:
+    branches:
+      - "antigravity/toolkit-gameplay-testing"
+    paths:
+      - "gameplay_testing/**"
+      - "docs/gameplay_testing/**"
+      - "tests/gameplay_testing/**"
+      - "tools/setup_environment.sh"
+      - "tools/run_gameplay_tests.py"
+      - "tools/run_gameplay_stress_tests.py"
+      - ".github/workflows/gameplay-testing-ci.yml"
+  pull_request:
+    paths:
+      - "gameplay_testing/**"
+      - "docs/gameplay_testing/**"
+      - "tests/gameplay_testing/**"
+      - "tools/setup_environment.sh"
+      - "tools/run_gameplay_tests.py"
+      - "tools/run_gameplay_stress_tests.py"
+      - ".github/workflows/gameplay-testing-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gameplay-testing-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-static-checks:
+    name: Lint, Types, Docs & Static Discovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare environment & toolchain
+        run: ./tools/setup_environment.sh
+
+      - name: Run GDScript, Python, Shell, YAML, Markdown & Workflow linters
+        run: |
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          gdformat --check gameplay_testing/godot
+          gdlint gameplay_testing/godot
+          TARGETS=(
+            gameplay_testing
+            tests/gameplay_testing
+            tools/run_gameplay_tests.py
+            tools/run_gameplay_stress_tests.py
+          )
+          ruff format --check "${TARGETS[@]}"
+          ruff check "${TARGETS[@]}"
+          PYTEST_PY="$(head -n 1 "$(command -v pytest)" | cut -c 3-)"
+          mypy --strict --python-executable "$PYTEST_PY" "${TARGETS[@]}"
+          shellcheck tools/setup_environment.sh
+          yamllint -s .github/workflows/gameplay-testing-ci.yml
+          markdownlint-cli2 \
+            --config docs/gameplay_testing/.markdownlint-cli2.jsonc \
+            "gameplay_testing/**/*.md" \
+            "docs/gameplay_testing/**/*.md"
+          actionlint
+          python3 -m unittest discover -s tests -v
+
+      - name: Verify pure-Python static discover & validate
+        run: |
+          SCEN_DIR="gameplay_testing/godot/demo/scenarios"
+          ./gameplay_testing/gameplay_test_cli.py discover \
+            --scenarios-dir "$SCEN_DIR"
+          ./gameplay_testing/gameplay_test_cli.py validate \
+            --path "$SCEN_DIR"
+
+  linux-godot-matrix:
+    name: Linux E2E, Persistence & Stress (${{ matrix.godot_bin }})
+    runs-on: ubuntu-24.04
+    needs: lint-and-static-checks
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        godot_bin:
+          - godot-4.6.3
+          - godot-4.7.2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare environment & Godot binaries
+        run: ./tools/setup_environment.sh
+
+      - name: Run pytest suite (E2E, mutators, 2-proc, Xvfb & stress)
+        env:
+          GODOT_BIN: ${{ matrix.godot_bin }}
+        run: |
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          ./tools/run_gameplay_tests.py
+
+      - name: Generate CI report artifacts (JSON, JUnit, CSV & HTML)
+        run: |
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          OUT_D="/tmp/gameplay_reports_${{ matrix.godot_bin }}"
+          mkdir -p "$OUT_D"
+          ./gameplay_testing/gameplay_test_cli.py run \
+            --allow-project-execution \
+            --godot-bin "${{ matrix.godot_bin }}" \
+            --project-dir gameplay_testing/godot \
+            --json-out "$OUT_D/suite_report.json" \
+            --junit-out "$OUT_D/junit.xml" \
+            --csv-out "$OUT_D/suite_report.csv" \
+            --html-out "$OUT_D/suite_report.html"
+
+      - name: Upload gameplay test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gameplay-reports-${{ matrix.godot_bin }}
+          path: /tmp/gameplay_reports_${{ matrix.godot_bin }}/
+
+  windows-smoke-and-persistence:
+    name: Windows NTFS E2E & Persistence (Godot 4.6.3)
+    runs-on: windows-latest
+    needs: lint-and-static-checks
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest & download Godot 4.6.3 Windows console binary
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pytest
+          $base = "https://github.com/godotengine/godot-builds/releases"
+          $rel = "download/4.6.3-stable/Godot_v4.6.3-stable_win64.exe.zip"
+          $zipUrl = "$base/$rel"
+          $destZip = Join-Path $env:RUNNER_TEMP "godot_win64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "godot_bin"
+          Invoke-WebRequest -Uri $zipUrl -OutFile $destZip
+          Expand-Archive -Path $destZip -DestinationPath $extractDir -Force
+          $exeName = "Godot_v4.6.3-stable_win64_console.exe"
+          $consoleExe = Join-Path $extractDir $exeName
+          if (-not (Test-Path $consoleExe)) {
+            throw "Godot console executable missing: $consoleExe"
+          }
+          "GODOT_BIN=$consoleExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Run full pytest suite & 100-cycle stress test on Windows NTFS
+        shell: pwsh
+        run: |
+          python tools/run_gameplay_tests.py
+          python tools/run_gameplay_stress_tests.py --iterations 100
