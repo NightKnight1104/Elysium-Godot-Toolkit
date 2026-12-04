@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         cmd = [sys.executable, "-m", "pytest", str(suite_dir), "-v", *extra]
 
-    proc = subprocess.run(cmd, cwd=str(repo_root), check=False)
+    env = dict(os.environ)
+    prev_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{prev_pp}" if prev_pp else str(repo_root)
+    proc = subprocess.run(cmd, cwd=str(repo_root), env=env, check=False)
     return int(proc.returncode)
 
 

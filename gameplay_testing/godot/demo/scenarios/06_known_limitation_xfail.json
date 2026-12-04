@@ -1,0 +1,21 @@
+{
+  "scenario_id": "06_known_limitation_xfail",
+  "schema_version": "1.0.0",
+  "name": "Documented Expected Failure (XFAIL) Verification Scenario",
+  "tags": ["xfail_demo"],
+  "seed": 606,
+  "timeout_sec": 5.0,
+  "expected_failure": true,
+  "steps": [
+    {
+      "step_id": "x01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "x02_expected_unimplemented_stat",
+      "type": "assert_state",
+      "params": {"key": "attributes.mana_shield_tier", "op": "equals", "expected": 99}
+    }
+  ]
+}

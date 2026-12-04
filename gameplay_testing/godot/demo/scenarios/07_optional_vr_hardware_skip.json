@@ -1,0 +1,16 @@
+{
+  "scenario_id": "07_optional_vr_hardware_skip",
+  "schema_version": "1.0.0",
+  "name": "Skipped Hardware-Specific Scenario (Must Never Count As Passed)",
+  "tags": ["skip_demo"],
+  "seed": 707,
+  "timeout_sec": 5.0,
+  "skip_reason": "Requires physical OpenXR headset not present in CI.",
+  "steps": [
+    {
+      "step_id": "sk01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    }
+  ]
+}

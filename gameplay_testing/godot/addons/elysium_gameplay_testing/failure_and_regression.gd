@@ -44,7 +44,7 @@ class FailureReproductionRecorder:
 			return {"ok": false, "error": "max_repro_bundles_reached"}
 
 		var bundles_dir := isolator.root_dir.path_join("repro_bundles")
-		if DirAccess.is_link(bundles_dir):
+		if ElysiumProfileAndSaveTesting.is_path_symlink(bundles_dir):
 			return {"ok": false, "error": "symlink_prohibited"}
 		if not DirAccess.dir_exists_absolute(bundles_dir):
 			DirAccess.make_dir_recursive_absolute(bundles_dir)
@@ -79,7 +79,10 @@ class FailureReproductionRecorder:
 		return {"ok": true, "bundle_path": out_path, "screenshot_relpath": screenshot_rel}
 
 	static func load_repro_bundle(global_bundle_path: String) -> Dictionary:
-		if not FileAccess.file_exists(global_bundle_path) or DirAccess.is_link(global_bundle_path):
+		if (
+			not FileAccess.file_exists(global_bundle_path)
+			or ElysiumProfileAndSaveTesting.is_path_symlink(global_bundle_path)
+		):
 			return {"ok": false, "error": "bundle_not_found_or_symlink"}
 		var raw := FileAccess.get_file_as_string(global_bundle_path)
 		if raw.to_utf8_buffer().size() > 4 * 1024 * 1024:

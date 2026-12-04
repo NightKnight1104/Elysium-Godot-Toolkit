@@ -1,0 +1,52 @@
+{
+  "scenario_id": "04_npc_cancel_and_idempotent_reward",
+  "schema_version": "1.0.0",
+  "name": "Cancelled NPC Dialogue & Idempotent Single Quest Reward Verification",
+  "tags": ["npc", "quests", "core"],
+  "seed": 404,
+  "timeout_sec": 10.0,
+  "steps": [
+    {
+      "step_id": "n01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "n02_talk_merchant",
+      "type": "execute_action",
+      "params": {"action_id": "talk_to_npc", "npc_id": "merchant_01"}
+    },
+    {
+      "step_id": "n03_cancel_dialogue",
+      "type": "execute_action",
+      "depends_on": "n02_talk_merchant",
+      "params": {"action_id": "cancel_interaction"}
+    },
+    {
+      "step_id": "n04_assert_dialogue_cleared",
+      "type": "assert_state",
+      "params": {"key": "active_npc_dialogue", "op": "equals", "expected": ""}
+    },
+    {
+      "step_id": "n05_claim_first_time",
+      "type": "execute_action",
+      "params": {"action_id": "claim_reward", "reward_id": "courtyard_bounty"}
+    },
+    {
+      "step_id": "n06_claim_second_time_idempotent",
+      "type": "execute_action",
+      "depends_on": "n05_claim_first_time",
+      "params": {"action_id": "claim_reward", "reward_id": "courtyard_bounty"}
+    },
+    {
+      "step_id": "n07_assert_gold_not_doubled",
+      "type": "assert_state",
+      "params": {"key": "attributes.gold", "op": "equals", "expected": 50}
+    },
+    {
+      "step_id": "n08_expect_reward_event_once",
+      "type": "expect_event",
+      "params": {"mode": "exactly_once", "event_name": "reward_granted"}
+    }
+  ]
+}

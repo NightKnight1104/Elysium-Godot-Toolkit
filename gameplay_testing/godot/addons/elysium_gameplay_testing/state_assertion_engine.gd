@@ -21,17 +21,33 @@ func get_failures() -> Array[Dictionary]:
 	return out
 
 
+static func variants_equal(a: Variant, b: Variant) -> bool:
+	var ta := typeof(a)
+	var tb := typeof(b)
+	if ta == TYPE_NIL or tb == TYPE_NIL:
+		return ta == tb
+	if ta in [TYPE_INT, TYPE_FLOAT] and tb in [TYPE_INT, TYPE_FLOAT]:
+		return is_equal_approx(float(a), float(b))
+	if ta == TYPE_ARRAY and tb == TYPE_ARRAY:
+		return _arrays_equal(a as Array, b as Array)
+	if ta == TYPE_DICTIONARY and tb == TYPE_DICTIONARY:
+		return _dicts_equal(a as Dictionary, b as Dictionary)
+	if ta != tb:
+		return false
+	return bool(a == b)
+
+
 func assert_equals(
 	actual: Variant, expected: Variant, step_id: String, description: String = ""
 ) -> Dictionary:
-	var ok := actual == expected
+	var ok: bool = variants_equal(actual, expected)
 	return _record(ok, "equals", expected, actual, step_id, description)
 
 
 func assert_not_equals(
 	actual: Variant, forbidden: Variant, step_id: String, description: String = ""
 ) -> Dictionary:
-	var ok := actual != forbidden
+	var ok: bool = not variants_equal(actual, forbidden)
 	return _record(ok, "not_equals", "!= " + str(forbidden), actual, step_id, description)
 
 
@@ -310,6 +326,24 @@ static func _lookup_dotted(root_dict: Dictionary, dotted_key: String) -> Variant
 			return null
 		cur = (cur as Dictionary)[p]
 	return cur
+
+
+static func _arrays_equal(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in range(a.size()):
+		if not variants_equal(a[i], b[i]):
+			return false
+	return true
+
+
+static func _dicts_equal(a: Dictionary, b: Dictionary) -> bool:
+	if a.size() != b.size():
+		return false
+	for k in a.keys():
+		if not b.has(k) or not variants_equal(a[k], b[k]):
+			return false
+	return true
 
 
 func _record(

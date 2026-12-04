@@ -28,7 +28,10 @@ func get_registry() -> ElysiumScenarioAndContext:
 
 func load_scenarios_from_dir_static(global_dir_path: String) -> int:
 	# Static JSON parsing ONLY: never instantiates scenes or executes external scripts.
-	if DirAccess.is_link(global_dir_path) or not DirAccess.dir_exists_absolute(global_dir_path):
+	if (
+		ElysiumProfileAndSaveTesting.is_path_symlink(global_dir_path)
+		or not DirAccess.dir_exists_absolute(global_dir_path)
+	):
 		return 0
 	var da := DirAccess.open(global_dir_path)
 	if da == null:

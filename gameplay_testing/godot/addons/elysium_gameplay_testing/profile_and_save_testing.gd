@@ -7,6 +7,18 @@ const SENTINEL_OWNER := "elysium_gameplay_testing"
 const CURRENT_SAVE_SCHEMA := "2.0"
 
 
+static func is_path_symlink(global_path: String) -> bool:
+	var clean := global_path.strip_edges().replace("\\", "/")
+	while clean.ends_with("/") and clean.length() > 1:
+		clean = clean.substr(0, clean.length() - 1)
+	var parent_dir := clean.get_base_dir()
+	var leaf := clean.get_file()
+	if parent_dir.is_empty() or leaf.is_empty():
+		return false
+	var pda := DirAccess.open(parent_dir)
+	return pda != null and pda.is_link(leaf)
+
+
 class TestProfileIsolator:
 	extends RefCounted
 	var root_dir := ""
@@ -52,14 +64,14 @@ class TestProfileIsolator:
 		if not _is_safe_token(profile_id) or not _is_safe_token(slot_id):
 			return {"ok": false, "error": "unsafe_profile_or_slot_id"}
 		var prof_dir := root_dir.path_join("profiles").path_join(profile_id)
-		if DirAccess.is_link(prof_dir):
+		if ElysiumProfileAndSaveTesting.is_path_symlink(prof_dir):
 			return {"ok": false, "error": "symlink_prohibited"}
 		if not DirAccess.dir_exists_absolute(prof_dir):
 			var err := DirAccess.make_dir_recursive_absolute(prof_dir)
 			if err != OK:
 				return {"ok": false, "error": "profile_mkdir_failed"}
 		var target := prof_dir.path_join("slot_" + slot_id + extension)
-		if FileAccess.file_exists(target) and DirAccess.is_link(target):
+		if FileAccess.file_exists(target) and ElysiumProfileAndSaveTesting.is_path_symlink(target):
 			return {"ok": false, "error": "symlink_file_prohibited"}
 		return {"ok": true, "path": target, "profile_dir": prof_dir}
 
@@ -71,7 +83,10 @@ class TestProfileIsolator:
 		return {"ok": true, "removed_entries": removed}
 
 	static func _validate_sentinel_file(sentinel_path: String) -> bool:
-		if DirAccess.is_link(sentinel_path) or not FileAccess.file_exists(sentinel_path):
+		if (
+			ElysiumProfileAndSaveTesting.is_path_symlink(sentinel_path)
+			or not FileAccess.file_exists(sentinel_path)
+		):
 			return false
 		var raw := FileAccess.get_file_as_string(sentinel_path)
 		var j := JSON.new()
@@ -110,7 +125,7 @@ class TestProfileIsolator:
 	func _prepare_profile_root_error(norm: String, sentinel_path: String) -> String:
 		if norm.is_empty() or norm.contains(".."):
 			return "unsafe_profile_root_path"
-		if DirAccess.is_link(norm):
+		if ElysiumProfileAndSaveTesting.is_path_symlink(norm):
 			return "symlink_profile_root_prohibited"
 		if DirAccess.dir_exists_absolute(norm):
 			if FileAccess.file_exists(sentinel_path):
@@ -122,7 +137,7 @@ class TestProfileIsolator:
 		return "" if mk_err == OK else "mkdir_failed:" + str(mk_err)
 
 	func _remove_owned_tree_recursive(dir_path: String) -> int:
-		if DirAccess.is_link(dir_path):
+		if ElysiumProfileAndSaveTesting.is_path_symlink(dir_path):
 			return 0
 		var da := DirAccess.open(dir_path)
 		if da == null:
@@ -134,7 +149,7 @@ class TestProfileIsolator:
 		while not item.is_empty():
 			if item not in [".", ".."]:
 				var full := dir_path.path_join(item)
-				if da.current_is_dir() and not DirAccess.is_link(full):
+				if da.current_is_dir() and not da.is_link(item):
 					count += _remove_owned_tree_recursive(full)
 				else:
 					DirAccess.remove_absolute(full)
@@ -170,7 +185,8 @@ class SavegameTestAdapter:
 				bf.store_buffer(prev_bytes)
 				bf.close()
 
-		var canonical_payload := JSON.stringify(state_dict, "", true)
+		var norm_state := JSON.parse_string(JSON.stringify(state_dict, "", true)) as Dictionary
+		var canonical_payload := JSON.stringify(norm_state, "", true)
 		var digest := _sha256_hex(canonical_payload)
 		var envelope := {
 			"schema_version": CURRENT_SAVE_SCHEMA,
@@ -178,7 +194,7 @@ class SavegameTestAdapter:
 			"slot_id": slot_id,
 			"saved_by_pid": OS.get_process_id(),
 			"payload_sha256": digest,
-			"state": state_dict.duplicate(true),
+			"state": norm_state,
 		}
 		var wf := FileAccess.open(save_path, FileAccess.WRITE)
 		if wf == null:
@@ -227,7 +243,9 @@ class SavegameTestAdapter:
 			"attributes",
 		]
 		for k in check_keys:
-			if before_state.get(k) != after_state.get(k):
+			if not ElysiumStateAssertionEngine.variants_equal(
+				before_state.get(k), after_state.get(k)
+			):
 				diffs.append(
 					(
 						"Mismatch on '%s': before=%s vs after=%s"

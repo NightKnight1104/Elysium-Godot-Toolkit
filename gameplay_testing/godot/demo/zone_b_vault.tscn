@@ -1,0 +1,73 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://demo/zone_controller.gd" id="1_zc"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_vault"]
+size = Vector3(18, 0.5, 18)
+
+[sub_resource type="StandardMaterial3D" id="Mat_vault"]
+albedo_color = Color(0.24, 0.25, 0.38, 1)
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_actor"]
+radius = 0.4
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="Mat_player"]
+albedo_color = Color(0.9, 0.65, 0.2, 1)
+
+[node name="ZoneBVault" type="Node3D"]
+script = ExtResource("1_zc")
+zone_id = "zone_b"
+
+[node name="VaultLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.707107, -0.5, 0.5, 0, 0.707107, 0.707107, -0.707107, -0.5, 0.5, 0, 8, 0)
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.866025, 0.5, 0, -0.5, 0.866025, 0, 5, 9)
+current = true
+
+[node name="VaultFloor" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.25, 0)
+mesh = SubResource("BoxMesh_vault")
+surface_material_override/0 = SubResource("Mat_vault")
+
+[node name="PlayerActor" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.9, 0)
+mesh = SubResource("CapsuleMesh_actor")
+surface_material_override/0 = SubResource("Mat_player")
+
+[node name="RelicPedestal" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -3)
+
+[node name="PortalToZoneA" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6, 0, 0)
+
+[node name="HUDLayer" type="CanvasLayer" parent="."]
+
+[node name="GameHUD" type="Control" parent="HUDLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="HPBarLabel" type="Label" parent="HUDLayer/GameHUD"]
+layout_mode = 0
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 280.0
+offset_bottom = 44.0
+text = "HP: 100/100 | Gold: 0"
+
+[node name="PauseMenuPanel" type="PanelContainer" parent="HUDLayer/GameHUD"]
+visible = false
+layout_mode = 0
+offset_left = 120.0
+offset_top = 80.0
+offset_right = 340.0
+offset_bottom = 180.0
+
+[node name="ResumeButton" type="Button" parent="HUDLayer/GameHUD/PauseMenuPanel"]
+layout_mode = 2
+text = "Resume Gameplay"

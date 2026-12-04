@@ -1,0 +1,101 @@
+{
+  "scenario_id": "01_e2e_rpg_journey",
+  "schema_version": "1.0.0",
+  "name": "Full 15-Step E2E RPG Flow Across Zone A and Zone B",
+  "tags": ["e2e", "core", "rpg", "persistence"],
+  "seed": 101,
+  "timeout_sec": 20.0,
+  "requires_process_restart": true,
+  "steps": [
+    {
+      "step_id": "s01_load_zone_a",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "s02_wait_ready",
+      "type": "wait_ready",
+      "depends_on": "s01_load_zone_a",
+      "params": {}
+    },
+    {
+      "step_id": "s03_move_to_merchant",
+      "type": "move_actor",
+      "depends_on": "s02_wait_ready",
+      "params": {"target_pos": [-3.0, 0.9, -1.0]}
+    },
+    {
+      "step_id": "s04_accept_quest",
+      "type": "execute_action",
+      "depends_on": "s03_move_to_merchant",
+      "params": {"action_id": "accept_quest", "quest_id": "clear_courtyard"}
+    },
+    {
+      "step_id": "s05_gather_herb",
+      "type": "execute_action",
+      "params": {"action_id": "gather_resource", "item_id": "sunleaf_herb", "resource_id": "herb_node_01"}
+    },
+    {
+      "step_id": "s06_pickup_blade",
+      "type": "execute_action",
+      "params": {"action_id": "pickup_item", "item_id": "iron_blade"}
+    },
+    {
+      "step_id": "s07_equip_blade",
+      "type": "execute_action",
+      "depends_on": "s06_pickup_blade",
+      "params": {"action_id": "equip_item", "item_id": "iron_blade"}
+    },
+    {
+      "step_id": "s08_combat_defeat_guard",
+      "type": "execute_action",
+      "depends_on": "s07_equip_blade",
+      "params": {"action_id": "melee_attack", "enemy_id": "enemy_guard_01"}
+    },
+    {
+      "step_id": "s09_expect_defeat_signal",
+      "type": "expect_event",
+      "depends_on": "s08_combat_defeat_guard",
+      "params": {"mode": "exactly_once", "event_name": "enemy_defeated"}
+    },
+    {
+      "step_id": "s10_claim_bounty",
+      "type": "execute_action",
+      "depends_on": "s09_expect_defeat_signal",
+      "params": {"action_id": "claim_reward", "reward_id": "courtyard_bounty", "quest_id": "clear_courtyard"}
+    },
+    {
+      "step_id": "s11_verify_single_reward",
+      "type": "assert_state",
+      "params": {"key": "reward_grant_counts.courtyard_bounty", "op": "equals", "expected": 1}
+    },
+    {
+      "step_id": "s12_deposit_herb",
+      "type": "execute_action",
+      "params": {"action_id": "deposit_to_container", "item_id": "sunleaf_herb"}
+    },
+    {
+      "step_id": "s13_assert_disjoint_storage",
+      "type": "assert_state",
+      "depends_on": "s12_deposit_herb",
+      "params": {"key": "inventory", "op": "disjoint_sets", "other_key": "storage_chest"}
+    },
+    {
+      "step_id": "s14_switch_to_zone_b",
+      "type": "switch_scene",
+      "params": {"scene_path": "res://demo/zone_b_vault.tscn"}
+    },
+    {
+      "step_id": "s15_save_and_verify_zone_b",
+      "type": "save_game",
+      "depends_on": "s14_switch_to_zone_b",
+      "params": {"profile_id": "e2e_hero", "slot_id": "slot_01"}
+    },
+    {
+      "step_id": "s16_assert_zone_b_state",
+      "type": "assert_state",
+      "depends_on": "s15_save_and_verify_zone_b",
+      "params": {"key": "zone_id", "op": "equals", "expected": "zone_b"}
+    }
+  ]
+}

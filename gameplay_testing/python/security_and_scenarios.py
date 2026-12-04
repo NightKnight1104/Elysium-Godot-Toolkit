@@ -137,6 +137,8 @@ def utc_iso_now() -> str:
 
 
 def require_int_bounds(val: Any, field: str, lo: int, hi: int) -> int:
+    if isinstance(val, float) and math.isfinite(val) and val.is_integer():
+        val = int(val)
     if isinstance(val, bool) or not isinstance(val, int):
         raise GameplayTestingError(
             "invalid_integer",

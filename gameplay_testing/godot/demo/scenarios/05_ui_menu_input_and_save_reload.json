@@ -1,0 +1,56 @@
+{
+  "scenario_id": "05_ui_menu_input_and_save_reload",
+  "schema_version": "1.0.0",
+  "name": "Simulated Input, Pause Menu UI Visibility & Save/Load Integrity",
+  "tags": ["ui", "input", "persistence", "core"],
+  "seed": 505,
+  "timeout_sec": 10.0,
+  "steps": [
+    {
+      "step_id": "u01_load_scene",
+      "type": "load_scene",
+      "params": {"scene_path": "res://demo/zone_a_courtyard.tscn"}
+    },
+    {
+      "step_id": "u02_sim_input_tap",
+      "type": "simulate_input",
+      "params": {"input_kind": "action_tap", "action": "ui_accept", "strength": 1.0}
+    },
+    {
+      "step_id": "u03_move_player",
+      "type": "move_actor",
+      "params": {"target_pos": [3.5, 0.9, -1.5]}
+    },
+    {
+      "step_id": "u04_assert_moved",
+      "type": "assert_state",
+      "params": {"key": "player_pos", "op": "equals", "expected": [3.5, 0.9, -1.5]}
+    },
+    {
+      "step_id": "u05_open_pause_menu",
+      "type": "execute_action",
+      "params": {"action_id": "open_menu"}
+    },
+    {
+      "step_id": "u06_assert_pause_visible",
+      "type": "assert_state",
+      "params": {"key": "pause_panel_visible", "op": "equals", "expected": true}
+    },
+    {
+      "step_id": "u07_close_pause_menu",
+      "type": "execute_action",
+      "params": {"action_id": "close_menu"}
+    },
+    {
+      "step_id": "u08_save_slot",
+      "type": "save_game",
+      "params": {"profile_id": "ui_tester", "slot_id": "slot_ui"}
+    },
+    {
+      "step_id": "u09_load_slot",
+      "type": "load_game",
+      "depends_on": "u08_save_slot",
+      "params": {"profile_id": "ui_tester", "slot_id": "slot_ui"}
+    }
+  ]
+}
