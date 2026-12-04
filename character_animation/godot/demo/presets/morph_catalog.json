@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "max_total_abs_sum": 5.0,
+  "morphs": {
+    "body_bulk": {"category": "body", "min": 0.0, "max": 1.0},
+    "shoulder_width": {"category": "body", "min": 0.0, "max": 1.0},
+    "torso_taper": {"category": "body", "min": 0.0, "max": 1.0},
+    "jaw_width": {"category": "face", "min": 0.0, "max": 1.0},
+    "brow_ridge": {"category": "face", "min": 0.0, "max": 1.0},
+    "cheek_puff_l": {"category": "face", "min": 0.0, "max": 1.0},
+    "cheek_puff_r": {"category": "face", "min": 0.0, "max": 1.0},
+    "visor_closed": {"category": "face", "min": 0.0, "max": 1.0}
+  },
+  "exclusive_groups": {
+    "visor_vs_brow": ["visor_closed", "brow_ridge"]
+  }
+}

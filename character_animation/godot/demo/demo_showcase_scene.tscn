@@ -1,0 +1,67 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://demo/demo_showcase_controller.gd" id="1_ctrl"]
+
+[sub_resource type="Animation" id="Animation_idle_static"]
+length = 1.0
+loop_mode = 1
+tracks/0/type = "position_3d"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("StaticPreviewRig:Hips")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = PackedFloat32Array(0, 1, 0, 0.95, 0, 1, 1, 0, 0.96, 0)
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_static"]
+_data = {
+"idle_static": SubResource("Animation_idle_static")
+}
+
+[sub_resource type="AnimationNodeStateMachine" id="StateMachine_static"]
+
+[node name="CharacterShowcaseScene" type="Node3D"]
+script = ExtResource("1_ctrl")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 6, 0)
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.965926, 0.258819, 0, -0.258819, 0.965926, 0, 1.6, 3.4)
+current = true
+
+[node name="StaticPreviewRig" type="Skeleton3D" parent="."]
+bones/0/name = "Hips"
+bones/0/parent = -1
+bones/0/rest = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.95, 0)
+bones/0/enabled = true
+bones/0/position = Vector3(0, 0.95, 0)
+bones/0/rotation = Quaternion(0, 0, 0, 1)
+bones/0/scale = Vector3(1, 1, 1)
+bones/1/name = "Spine"
+bones/1/parent = 0
+bones/1/rest = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.2, 0)
+bones/1/enabled = true
+bones/1/position = Vector3(0, 0.2, 0)
+bones/1/rotation = Quaternion(0, 0, 0, 1)
+bones/1/scale = Vector3(1, 1, 1)
+
+[node name="StaticAnimPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+"": SubResource("AnimationLibrary_static")
+}
+
+[node name="StaticAnimTree" type="AnimationTree" parent="."]
+active = false
+tree_root = SubResource("StateMachine_static")
+anim_player = NodePath("../StaticAnimPlayer")
+root_motion_track = NodePath("StaticPreviewRig:Hips")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="DiagnosticLabel" type="Label" parent="HUD"]
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 460.0
+offset_bottom = 48.0
+text = "Character & Animation Showcase"

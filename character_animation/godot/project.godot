@@ -1,0 +1,18 @@
+; Engine configuration file.
+; Standalone Godot 4 project for the Elysium Character & Animation Toolkit.
+
+config_version=5
+
+[application]
+
+config/name="Elysium Character & Animation Toolkit Demo"
+run/main_scene="res://demo/demo_showcase_scene.tscn"
+config/features=PackedStringArray("4.6")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/elysium_character_animation/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
