@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "preset_id": "athletic_vanguard",
+  "name": "Athletic Vanguard Build",
+  "symmetry_enabled": true,
+  "values": {
+    "body_bulk": 0.45,
+    "shoulder_width": 0.55,
+    "torso_taper": 0.25,
+    "jaw_width": 0.30,
+    "brow_ridge": 0.20,
+    "cheek_puff_l": 0.10,
+    "cheek_puff_r": 0.10,
+    "visor_closed": 0.0
+  }
+}

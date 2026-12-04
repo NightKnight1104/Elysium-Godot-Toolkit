@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0.0",
+  "preset_id": "invalid_conflicting_preset",
+  "name": "Deliberately Invalid Preset Fixture",
+  "symmetry_enabled": false,
+  "values": {
+    "body_bulk": 2.4,
+    "visor_closed": 0.9,
+    "brow_ridge": 0.85,
+    "non_existent_tentacle_morph": 0.5
+  }
+}

@@ -135,6 +135,8 @@ static func _normalize_bone_key(raw_name: String) -> String:
 	if s.contains(":"):
 		s = s.substr(s.find(":") + 1)
 	s = s.to_lower().replace(".", "_").replace("-", "_").replace(" ", "_")
+	if s.begins_with("mixamorig_"):
+		s = s.substr(10)
 	if s.begins_with("def_"):
 		s = s.substr(4)
 	return s

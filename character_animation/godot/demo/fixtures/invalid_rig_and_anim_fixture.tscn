@@ -1,0 +1,24 @@
+[gd_scene load_steps=3 format=3]
+
+[sub_resource type="Animation" id="Animation_bad_empty"]
+length = 0.0
+loop_mode = 0
+
+[sub_resource type="Animation" id="Animation_bad_track"]
+length = 1.0
+tracks/0/type = "rotation_3d"
+tracks/0/path = NodePath("BrokenRig:")
+
+[node name="InvalidCharacterFixture" type="Node3D"]
+
+[node name="BrokenRig" type="Skeleton3D" parent="."]
+bones/0/name = "Hips"
+bones/0/parent = -1
+bones/0/scale = Vector3(0, 1, 1)
+bones/1/name = "Hips"
+bones/1/parent = 1
+bones/1/scale = Vector3(1, 1, 1)
+
+[node name="BrokenTree" type="AnimationTree" parent="."]
+tree_root = null
+anim_player = NodePath("")
